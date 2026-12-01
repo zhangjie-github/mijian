@@ -1,0 +1,286 @@
+package com.mijian.keepass.data
+
+import android.util.Xml
+import okhttp3.Credentials
+import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.asRequestBody
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.xmlpull.v1.XmlPullParser
+import java.io.File
+import java.io.IOException
+import java.io.InputStream
+import java.net.URI
+import java.net.URLDecoder
+import java.util.Locale
+import java.util.concurrent.TimeUnit
+
+data class RemoteFileInfo(
+    val exists: Boolean,
+    val lastModified: Long?,
+    val size: Long?
+)
+
+data class RemoteEntry(
+    val name: String,
+    val path: String,
+    val isDirectory: Boolean,
+    val size: Long?
+)
+
+/**
+ * 极简 WebDAV 客户端：支持 PROPFIND 浏览目录，以及 HEAD / GET / PUT 同步文件。
+ */
+class WebDavClient {
+
+    private val client = OkHttpClient.Builder()
+        .connectTimeout(20, TimeUnit.SECONDS)
+        .readTimeout(60, TimeUnit.SECONDS)
+        .writeTimeout(60, TimeUnit.SECONDS)
+        .followRedirects(true)
+        .followSslRedirects(true)
+        .build()
+
+    fun list(config: WebDavConfig): List<RemoteEntry> =
+        list(config.serverUrl, config.username, config.password, config.remotePath)
+
+    fun list(
+        serverUrl: String,
+        username: String,
+        password: String,
+        path: String
+    ): List<RemoteEntry> {
+        val request = authorized(
+            Request.Builder()
+                .url(directoryUrl(serverUrl, path))
+                .header("Depth", "1")
+                .method("PROPFIND", PROPFIND_BODY.toRequestBody(XML_MEDIA_TYPE.toMediaType())),
+            username,
+            password
+        ).build()
+
+        client.newCall(request).execute().use { response ->
+            when {
+                response.code == 401 ->
+                    throw IOException("认证失败，请检查账号或应用密码")
+                response.code == 404 ->
+                    throw IOException("目录不存在：${path.ifBlank { "/" }}")
+                response.code == 207 || response.isSuccessful -> Unit
+                else ->
+                    throw IOException("无法读取目录：HTTP ${response.code}")
+            }
+            val body = response.body ?: throw IOException("服务器返回空目录")
+            return parseList(body.byteStream(), serverUrl, path)
+        }
+    }
+
+    fun info(config: WebDavConfig): RemoteFileInfo {
+        val url = fileUrl(config)
+        val request = authorized(Request.Builder().url(url).head(), config).build()
+        client.newCall(request).execute().use { response ->
+            if (response.code == 404) return RemoteFileInfo(false, null, null)
+            if (response.code == 405 || response.code == 501) {
+                return infoWithGet(config)
+            }
+            if (!response.isSuccessful) {
+                throw IOException("HTTP ${response.code}")
+            }
+            return RemoteFileInfo(
+                exists = true,
+                lastModified = response.headers.getDate("Last-Modified")?.time,
+                size = response.header("Content-Length")?.toLongOrNull()
+            )
+        }
+    }
+
+    private fun infoWithGet(config: WebDavConfig): RemoteFileInfo {
+        val request = authorized(
+            Request.Builder()
+                .url(fileUrl(config))
+                .header("Range", "bytes=0-0")
+                .get(),
+            config
+        ).build()
+        client.newCall(request).execute().use { response ->
+            if (response.code == 404) return RemoteFileInfo(false, null, null)
+            if (!response.isSuccessful) throw IOException("HTTP ${response.code}")
+            return RemoteFileInfo(
+                exists = true,
+                lastModified = response.headers.getDate("Last-Modified")?.time,
+                size = response.header("Content-Range")?.substringAfter('/')?.toLongOrNull()
+                    ?: response.header("Content-Length")?.toLongOrNull()
+            )
+        }
+    }
+
+    fun download(config: WebDavConfig, target: File) {
+        val request = authorized(Request.Builder().url(fileUrl(config)).get(), config).build()
+        client.newCall(request).execute().use { response ->
+            if (response.code == 404) throw IOException("云端文件不存在")
+            if (!response.isSuccessful) throw IOException("下载失败：HTTP ${response.code}")
+            val body = response.body ?: throw IOException("云端返回空内容")
+            target.outputStream().use { output -> body.byteStream().copyTo(output) }
+        }
+    }
+
+    fun upload(config: WebDavConfig, source: File) {
+        val body = source.asRequestBody("application/octet-stream".toMediaType())
+        val request = authorized(Request.Builder().url(fileUrl(config)).put(body), config).build()
+        client.newCall(request).execute().use { response ->
+            if (!response.isSuccessful) throw IOException("上传失败：HTTP ${response.code}")
+        }
+    }
+
+    fun test(config: WebDavConfig): String {
+        val info = info(config)
+        return if (info.exists) {
+            "连接成功，云端文件 ${formatSize(info.size)}"
+        } else {
+            "连接成功，云端尚无该文件，首次同步将上传"
+        }
+    }
+
+    private fun parseList(
+        input: InputStream,
+        serverUrl: String,
+        currentPath: String
+    ): List<RemoteEntry> {
+        val parser = Xml.newPullParser()
+        parser.setFeature(XmlPullParser.FEATURE_PROCESS_NAMESPACES, false)
+        parser.setInput(input, null)
+
+        val entries = mutableListOf<RemoteEntry>()
+        var current: MutableEntry? = null
+        var event = parser.eventType
+        while (event != XmlPullParser.END_DOCUMENT) {
+            when (event) {
+                XmlPullParser.START_TAG -> {
+                    when (parser.name.substringAfter(':').lowercase(Locale.ROOT)) {
+                        "response" -> current = MutableEntry()
+                        "href" -> if (current?.href == null) {
+                            current?.href = parser.nextText()
+                        }
+                        "collection" -> current?.isDirectory = true
+                        "getcontentlength" -> current?.size = parser.nextText().toLongOrNull()
+                        "displayname" -> current?.displayName = parser.nextText()
+                    }
+                }
+                XmlPullParser.END_TAG -> {
+                    if (parser.name.substringAfter(':').equals("response", ignoreCase = true)) {
+                        current?.toRemoteEntry(serverUrl, currentPath)?.let { entries += it }
+                        current = null
+                    }
+                }
+            }
+            event = parser.next()
+        }
+        return entries.sortedWith(
+            compareByDescending<RemoteEntry> { it.isDirectory }
+                .thenBy { it.name.lowercase(Locale.ROOT) }
+        )
+    }
+
+    private fun MutableEntry.toRemoteEntry(
+        serverUrl: String,
+        currentPath: String
+    ): RemoteEntry? {
+        val hrefValue = href?.takeIf { it.isNotBlank() } ?: return null
+        val hrefPath = runCatching {
+            val rawPath = URI(hrefValue).path ?: hrefValue
+            URLDecoder.decode(rawPath, "UTF-8")
+        }.getOrElse {
+            runCatching { URLDecoder.decode(hrefValue, "UTF-8") }.getOrDefault(hrefValue)
+        }
+
+        val basePath = runCatching {
+            URLDecoder.decode(URI(serverUrl).path.orEmpty(), "UTF-8").trimEnd('/')
+        }.getOrDefault("")
+
+        var relative = hrefPath
+        if (basePath.isNotEmpty() && relative.startsWith(basePath)) {
+            relative = relative.removePrefix(basePath)
+        }
+        relative = relative.trim('/')
+        if (relative.isEmpty() || relative == currentPath.trim('/')) return null
+
+        val name = relative.substringAfterLast('/')
+        if (name.isBlank() || name.startsWith(".")) return null
+        if (!isDirectory && !name.lowercase(Locale.ROOT).let { it.endsWith(".kdbx") || it.endsWith(".kdb") }) {
+            return null
+        }
+
+        return RemoteEntry(
+            name = displayName?.takeIf { it.isNotBlank() } ?: name,
+            path = relative,
+            isDirectory = isDirectory,
+            size = size
+        )
+    }
+
+    private fun fileUrl(config: WebDavConfig): HttpUrl {
+        val base = config.serverUrl.trim().trimEnd('/').toHttpUrlOrNull()
+            ?: throw IOException("WebDAV 地址格式不正确")
+        val path = config.remotePath.trim('/')
+        return if (path.isEmpty()) base else base.newBuilder().addPathSegments(path).build()
+    }
+
+    private fun directoryUrl(serverUrl: String, path: String): HttpUrl {
+        val base = serverUrl.trim().trimEnd('/').toHttpUrlOrNull()
+            ?: throw IOException("WebDAV 地址格式不正确")
+        val trimmedPath = path.trim('/')
+        val built = if (trimmedPath.isEmpty()) {
+            base
+        } else {
+            base.newBuilder().addPathSegments(trimmedPath).build()
+        }
+        val text = built.toString()
+        return (if (text.endsWith("/")) text else "$text/").toHttpUrl()
+    }
+
+    private fun authorized(builder: Request.Builder, config: WebDavConfig): Request.Builder {
+        return authorized(builder, config.username, config.password)
+    }
+
+    private fun authorized(
+        builder: Request.Builder,
+        username: String,
+        password: String
+    ): Request.Builder {
+        if (username.isNotBlank()) {
+            builder.header("Authorization", Credentials.basic(username, password))
+        }
+        return builder
+    }
+
+    private fun formatSize(size: Long?): String {
+        if (size == null || size < 0) return "大小未知"
+        return when {
+            size >= 1024 * 1024 -> String.format("%.1f MB", size / 1024.0 / 1024.0)
+            size >= 1024 -> String.format("%.1f KB", size / 1024.0)
+            else -> "$size B"
+        }
+    }
+
+    private data class MutableEntry(
+        var href: String? = null,
+        var displayName: String? = null,
+        var isDirectory: Boolean = false,
+        var size: Long? = null
+    )
+
+    private companion object {
+        const val XML_MEDIA_TYPE = "application/xml; charset=utf-8"
+        const val PROPFIND_BODY = """<?xml version="1.0" encoding="utf-8"?>
+<d:propfind xmlns:d="DAV:">
+  <d:prop>
+    <d:displayname/>
+    <d:resourcetype/>
+    <d:getcontentlength/>
+  </d:prop>
+</d:propfind>"""
+    }
+}

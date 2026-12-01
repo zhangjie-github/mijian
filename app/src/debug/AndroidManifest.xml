@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application>
+        <activity
+            android:name=".debug.AutofillTestActivity"
+            android:exported="true"
+            android:label="自动填充测试"
+            android:theme="@style/Theme.Mijian" />
+    </application>
+</manifest>
