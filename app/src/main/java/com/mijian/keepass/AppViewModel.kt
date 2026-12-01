@@ -28,6 +28,7 @@ sealed interface Screen {
     data class Unlock(val record: DatabaseRecord) : Screen
     data object Vault : Screen
     data class EntryDetail(val entry: Entry) : Screen
+    data class AddEntry(val group: Group?) : Screen
     data object Generator : Screen
     data object Settings : Screen
     data object WebDavOpen : Screen
@@ -71,6 +72,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         private set
 
     var importing by mutableStateOf(false)
+        private set
+
+    var saving by mutableStateOf(false)
         private set
 
     var syncBusy by mutableStateOf(false)
@@ -218,9 +222,79 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         screen = Screen.EntryDetail(entry)
     }
 
+    /**
+     * 打开新建条目表单。默认落在当前选中的分组，没有选中则交给根分组。
+     */
+    fun openAddEntry(group: Group? = selectedGroup) {
+        if (VaultRepository.session == null) {
+            showMessage("请先解锁数据库")
+            return
+        }
+        screen = Screen.AddEntry(group)
+    }
+
+    /**
+     * 新建条目并立即写回本地 KDBX 文件。
+     * 写入失败时回滚内存中的改动，避免界面出现文件里并不存在的条目。
+     */
+    fun addEntry(
+        group: Group?,
+        title: String,
+        username: String,
+        password: CharArray,
+        url: String,
+        notes: String
+    ) {
+        if (saving) return
+        if (title.isBlank()) {
+            showMessage("请填写条目标题")
+            return
+        }
+        saving = true
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val targetGroup = group
+                        ?: VaultRepository.rootGroup()
+                        ?: throw IllegalStateException("数据库根分组不可用")
+                    val entry = VaultRepository.createEntry(
+                        group = targetGroup,
+                        title = title,
+                        username = username,
+                        password = password,
+                        url = url,
+                        notes = notes
+                    )
+                    try {
+                        VaultRepository.save(getApplication())
+                    } catch (error: Exception) {
+                        targetGroup.removeChildEntry(entry)
+                        throw error
+                    }
+                    VaultRepository.allEntries()
+                }.also {
+                    password.fill('\u0000')
+                }
+            }
+            saving = false
+            result.onSuccess { allEntries ->
+                entries = sortEntries(allEntries)
+                groups = VaultRepository.topGroups()
+                selectedGroup = null
+                searchQuery = ""
+                screen = Screen.Vault
+                unlockedRecord?.let { databaseStore.touch(it) }
+                showMessage("已保存「${title.trim()}」")
+            }.onFailure {
+                showMessage("保存失败：${it.message ?: "无法写入数据库"}")
+            }
+        }
+    }
+
     fun goBack() {
         screen = when (val current = screen) {
             is Screen.EntryDetail -> Screen.Vault
+            is Screen.AddEntry -> Screen.Vault
             is Screen.Unlock -> Screen.Home
             is Screen.Vault -> {
                 lock(goHome = true)

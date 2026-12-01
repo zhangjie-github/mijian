@@ -6,6 +6,7 @@ import com.kunzisoft.keepass.database.element.Database
 import com.kunzisoft.keepass.database.element.Entry
 import com.kunzisoft.keepass.database.element.Group
 import com.kunzisoft.keepass.database.element.MasterCredential
+import com.kunzisoft.keepass.database.element.entry.EntryKDBX
 import java.io.File
 import java.io.FileInputStream
 
@@ -33,23 +34,17 @@ object VaultRepository {
     ): VaultSession {
         val database = Database()
         val credential = MasterCredential(password, keyFileData)
-        val limits = Limits(
-            isMemorySufficient = { wanted, type ->
-                val ratio = if (type == Limits.LimitOperationType.KDF) 0.7 else 0.3
-                wanted.toLong() <= (Runtime.getRuntime().maxMemory() * ratio).toLong()
-            },
-            parallelism = Runtime.getRuntime().availableProcessors().toLong().coerceAtLeast(1)
-        )
 
         FileInputStream(record.file).use { input ->
             database.loadData(
                 databaseStream = input,
                 masterCredential = credential,
                 challengeResponseRetriever = { _, _ -> ByteArray(0) },
-                readOnly = true,
+                // 允许后续写回：新增条目依赖可写标记
+                readOnly = false,
                 allowUserVerification = true,
                 cacheDirectory = File(context.cacheDir, "binary_cache").apply { mkdirs() },
-                limits = limits,
+                limits = buildLimits(),
                 fixDuplicateUUID = true,
                 progressTaskUpdater = null
             )
@@ -78,4 +73,68 @@ object VaultRepository {
         group.getChildGroups().forEach { result.addAll(collectEntries(it)) }
         return result
     }
+
+    /**
+     * 在指定分组下新建条目。仅修改内存中的数据库，落盘需调用 [save]。
+     */
+    fun createEntry(
+        group: Group,
+        title: String,
+        username: String,
+        password: CharArray,
+        url: String,
+        notes: String
+    ): Entry {
+        val entry = Entry(EntryKDBX())
+        entry.title = title.trim()
+        entry.username = username.trim()
+        entry.password = password.copyOf()
+        entry.url = url.trim()
+        entry.notes = notes.trim()
+        group.addChildEntry(entry)
+        entry.parent = group
+        entry.touch(modified = true, touchParents = true)
+        return entry
+    }
+
+    /**
+     * 把内存中的数据库写回本地文件。
+     *
+     * masterCredential 传 null，KDBX 会复用解锁时缓存的复合密钥，
+     * 因此保存不需要用户再次输入主密码。写入先落到同目录临时文件，
+     * 成功后再替换原文件，避免中途失败损坏数据库。
+     */
+    @Synchronized
+    fun save(context: Context, target: VaultSession? = session) {
+        val active = target ?: throw IllegalStateException("数据库尚未解锁")
+        val databaseFile = active.record.file
+        if (!databaseFile.exists()) throw IllegalStateException("本地数据库文件不存在")
+
+        val cacheFile = File(context.cacheDir, "kdbx_save_${System.currentTimeMillis()}.cache")
+        val tempFile = File(databaseFile.parentFile, "${databaseFile.name}.saving")
+
+        try {
+            active.database.saveData(
+                cacheFile = cacheFile,
+                databaseOutputStream = { tempFile.outputStream() },
+                masterCredential = null,
+                challengeResponseRetriever = { _, _ -> ByteArray(0) },
+                limits = buildLimits()
+            )
+            if (!tempFile.renameTo(databaseFile)) {
+                tempFile.copyTo(databaseFile, overwrite = true)
+            }
+        } finally {
+            if (cacheFile.exists()) cacheFile.delete()
+            if (tempFile.exists()) tempFile.delete()
+        }
+    }
+
+    private fun buildLimits(): Limits = Limits(
+        isMemorySufficient = { wanted, type ->
+            val ratio = if (type == Limits.LimitOperationType.KDF) 0.7 else 0.3
+            wanted.toLong() <= (Runtime.getRuntime().maxMemory() * ratio).toLong()
+        },
+        parallelism = Runtime.getRuntime().availableProcessors().toLong().coerceAtLeast(1)
+    )
 }

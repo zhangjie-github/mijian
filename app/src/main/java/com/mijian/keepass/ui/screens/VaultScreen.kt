@@ -27,6 +27,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Clear
 import androidx.compose.material.icons.rounded.Cloud
 import androidx.compose.material.icons.rounded.ContentCopy
@@ -63,6 +64,7 @@ import com.mijian.keepass.data.VaultRepository
 import com.mijian.keepass.ui.components.EmptyState
 import com.mijian.keepass.ui.components.EntryAvatar
 import com.mijian.keepass.ui.components.EntryIcon
+import com.mijian.keepass.ui.components.GradientButton
 import com.mijian.keepass.ui.components.GroupPill
 import com.mijian.keepass.ui.components.IconCircleButton
 import com.mijian.keepass.ui.components.MainBottomBar
@@ -132,6 +134,14 @@ fun VaultScreen(viewModel: AppViewModel) {
                     Spacer(Modifier.width(8.dp))
                 }
                 IconCircleButton(
+                    icon = Icons.Rounded.Add,
+                    contentDescription = "新建条目",
+                    onClick = { viewModel.openAddEntry() },
+                    tint = MaterialTheme.colorScheme.primary,
+                    background = MaterialTheme.colorScheme.primary.copy(alpha = 0.1f)
+                )
+                Spacer(Modifier.width(8.dp))
+                IconCircleButton(
                     icon = Icons.Rounded.Lock,
                     contentDescription = "锁定数据库",
                     onClick = { viewModel.lock() },
@@ -195,6 +205,19 @@ fun VaultScreen(viewModel: AppViewModel) {
                         "该分组下没有可显示的密码条目。"
                     } else {
                         "试试其他关键词，或切换到「全部」分组。"
+                    },
+                    action = if (viewModel.searchQuery.isBlank()) {
+                        {
+                            Box(modifier = Modifier.width(210.dp)) {
+                                GradientButton(
+                                    text = "新建条目",
+                                    icon = Icons.Rounded.Add,
+                                    onClick = { viewModel.openAddEntry() }
+                                )
+                            }
+                        }
+                    } else {
+                        null
                     }
                 )
             } else {

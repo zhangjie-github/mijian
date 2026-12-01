@@ -36,6 +36,7 @@ import androidx.compose.ui.unit.dp
 import com.mijian.keepass.AppViewModel
 import com.mijian.keepass.Screen
 import com.mijian.keepass.ui.components.MainBottomBar
+import com.mijian.keepass.ui.screens.AddEntryScreen
 import com.mijian.keepass.ui.screens.EntryDetailScreen
 import com.mijian.keepass.ui.screens.GeneratorScreen
 import com.mijian.keepass.ui.screens.HomeScreen
@@ -75,6 +76,7 @@ fun MijianApp(
                 )
                 is Screen.Vault -> VaultScreen(viewModel)
                 is Screen.EntryDetail -> EntryDetailScreen(viewModel, screen.entry)
+                is Screen.AddEntry -> AddEntryScreen(viewModel, screen.group)
                 is Screen.Generator -> GeneratorScreen(viewModel)
                 is Screen.Settings -> SettingsScreen(
                     viewModel = viewModel,
