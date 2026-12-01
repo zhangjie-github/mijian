@@ -87,6 +87,18 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     init {
         refreshDatabases()
+        openLastDatabase()
+    }
+
+    /**
+     * 启动时直接进入最近使用数据库的解锁页，符合 KeePass 类应用的习惯。
+     * 用户可通过返回键回到数据库列表。
+     */
+    private fun openLastDatabase() {
+        val record = databaseStore.lastOpenedRecord() ?: return
+        if (record.file.exists()) {
+            screen = Screen.Unlock(record)
+        }
     }
 
     fun refreshDatabases() {
@@ -136,6 +148,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             searchQuery = ""
             screen = Screen.Vault
         } else {
+            databaseStore.touch(record)
             unlockError = null
             screen = Screen.Unlock(record)
         }
