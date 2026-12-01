@@ -30,14 +30,21 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Clear
 import androidx.compose.material.icons.rounded.Cloud
 import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.Fingerprint
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.SearchOff
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -48,15 +55,20 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.fragment.app.FragmentActivity
 import com.mijian.keepass.AppViewModel
+import com.mijian.keepass.data.BiometricCredentialStore
+import com.mijian.keepass.data.DatabaseRecord
 import com.mijian.keepass.data.VaultRepository
 import com.mijian.keepass.ui.components.EmptyState
 import com.mijian.keepass.ui.components.EntryAvatar
+import com.mijian.keepass.ui.components.EntryIcon
 import com.mijian.keepass.ui.components.GroupPill
 import com.mijian.keepass.ui.components.IconCircleButton
 import com.mijian.keepass.ui.components.MainBottomBar
 import com.mijian.keepass.ui.components.MijianCard
 import com.mijian.keepass.ui.theme.backgroundBrush
+import com.mijian.keepass.util.BiometricUnlockHelper
 import com.mijian.keepass.util.ClipboardHelper
 import java.text.Collator
 import java.util.Locale
@@ -66,6 +78,8 @@ fun VaultScreen(viewModel: AppViewModel) {
     val context = LocalContext.current
     val visibleEntries = viewModel.visibleEntries()
     val record = viewModel.unlockedRecord ?: return
+
+    BiometricEnrollPrompt(viewModel, record)
 
     Column(
         modifier = Modifier
@@ -191,9 +205,7 @@ fun VaultScreen(viewModel: AppViewModel) {
                 ) {
                     itemsIndexed(visibleEntries) { _, entry ->
                         EntryRow(
-                            title = entry.title.ifBlank { "未命名条目" },
-                            username = entry.username,
-                            url = entry.url,
+                            entry = entry,
                             hasOtp = entry.getOtpElement() != null,
                             onClick = { viewModel.openEntry(entry) },
                             onCopyPassword = {
@@ -283,16 +295,16 @@ private fun SearchField(
 
 @Composable
 private fun EntryRow(
-    title: String,
-    username: String,
-    url: String,
+    entry: com.kunzisoft.keepass.database.element.Entry,
     hasOtp: Boolean,
     onClick: () -> Unit,
     onCopyPassword: () -> Unit
 ) {
+    val title = entry.title.ifBlank { "未命名条目" }
+    val username = entry.username
     MijianCard(onClick = onClick, contentPadding = 14.dp) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            EntryAvatar(title = title, url = url, size = 48.dp, corner = 15.dp)
+            EntryIcon(entry = entry, size = 48.dp, corner = 15.dp)
             Spacer(Modifier.width(13.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -319,7 +331,7 @@ private fun EntryRow(
                 }
                 Spacer(Modifier.height(3.dp))
                 Text(
-                    text = username.ifBlank { url.ifBlank { "点击查看详情" } },
+                    text = username.ifBlank { entry.url.ifBlank { "点击查看详情" } },
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
@@ -337,4 +349,103 @@ private fun EntryRow(
             )
         }
     }
+}
+
+/**
+ * 主密码解锁成功后，提示为该数据库启用指纹解锁。
+ * 每个数据库只提示一次，之后可在「设置 → 安全」中随时开启或关闭。
+ */
+@Composable
+private fun BiometricEnrollPrompt(viewModel: AppViewModel, record: DatabaseRecord) {
+    val context = LocalContext.current
+    val store = remember { BiometricCredentialStore(context) }
+    val available = remember { BiometricUnlockHelper.isAvailable(context) }
+    var visible by remember(record.id) {
+        mutableStateOf(
+            available &&
+                VaultRepository.session?.record?.id == record.id &&
+                !store.has(record.id) &&
+                !store.isPromptDismissed(record.id)
+        )
+    }
+    if (!visible) return
+
+    val dismiss = {
+        visible = false
+        store.markPromptDismissed(record.id)
+    }
+
+    AlertDialog(
+        onDismissRequest = dismiss,
+        icon = {
+            Icon(
+                imageVector = Icons.Rounded.Fingerprint,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary
+            )
+        },
+        title = { Text("启用指纹解锁？") },
+        text = {
+            Text("下次打开「${record.name}」时可以只用指纹解锁。解锁凭据会使用设备密钥加密保存在本机。")
+        },
+        confirmButton = {
+            TextButton(
+                onClick = {
+                    visible = false
+                    val session = VaultRepository.session
+                    val activity = context as? FragmentActivity
+                    if (session == null || session.record.id != record.id || activity == null) {
+                        store.markPromptDismissed(record.id)
+                        return@TextButton
+                    }
+                    val credentialPassword = session.credential.password?.copyOf() ?: charArrayOf()
+                    val keyFile = session.credential.keyFileData?.copyOf()
+                    val clear = {
+                        credentialPassword.fill('\u0000')
+                        keyFile?.fill(0)
+                    }
+                    runCatching {
+                        val cipher = store.prepareEncrypt(record.id)
+                        BiometricUnlockHelper.authenticate(
+                            activity = activity,
+                            cipher = cipher,
+                            title = "启用指纹解锁",
+                            subtitle = "验证指纹，将解锁凭据加密保存在本机",
+                            onSuccess = { authenticated ->
+                                runCatching {
+                                    store.save(record.id, credentialPassword, keyFile, authenticated)
+                                }.onSuccess {
+                                    viewModel.showMessage("指纹解锁已启用")
+                                }.onFailure {
+                                    store.markPromptDismissed(record.id)
+                                    viewModel.showMessage("启用失败：${it.message ?: "无法保存凭据"}")
+                                }
+                                clear()
+                            },
+                            onError = { message ->
+                                store.markPromptDismissed(record.id)
+                                viewModel.showMessage("启用失败：$message")
+                                clear()
+                            },
+                            onCancel = {
+                                store.markPromptDismissed(record.id)
+                                clear()
+                            }
+                        )
+                    }.onFailure {
+                        store.markPromptDismissed(record.id)
+                        viewModel.showMessage("启用失败：${it.message ?: "设备不支持指纹"}")
+                        clear()
+                    }
+                }
+            ) {
+                Text("启用")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = dismiss) {
+                Text("暂不")
+            }
+        }
+    )
 }

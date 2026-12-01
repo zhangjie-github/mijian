@@ -59,7 +59,7 @@ import androidx.compose.ui.unit.sp
 import com.kunzisoft.keepass.database.element.Entry
 import com.kunzisoft.keepass.database.element.Field
 import com.mijian.keepass.AppViewModel
-import com.mijian.keepass.ui.components.EntryAvatar
+import com.mijian.keepass.ui.components.EntryIcon
 import com.mijian.keepass.ui.components.IconCircleButton
 import com.mijian.keepass.ui.components.MijianCard
 import com.mijian.keepass.ui.theme.BrandGradient
@@ -227,9 +227,8 @@ private fun EntryHero(entry: Entry) {
         )
         Column(modifier = Modifier.padding(24.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                EntryAvatar(
-                    title = entry.title,
-                    url = entry.url,
+                EntryIcon(
+                    entry = entry,
                     size = 64.dp,
                     corner = 20.dp
                 )

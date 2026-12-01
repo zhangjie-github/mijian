@@ -52,7 +52,7 @@ import com.kunzisoft.keepass.database.element.Entry
 import com.mijian.keepass.data.DatabaseStore
 import com.mijian.keepass.data.VaultRepository
 import com.mijian.keepass.ui.components.EmptyState
-import com.mijian.keepass.ui.components.EntryAvatar
+import com.mijian.keepass.ui.components.EntryIcon
 import com.mijian.keepass.ui.components.IconCircleButton
 import com.mijian.keepass.ui.components.MijianCard
 import com.mijian.keepass.ui.screens.UnlockContent
@@ -296,9 +296,8 @@ private fun PickerPane(
                         contentPadding = 14.dp
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            EntryAvatar(
-                                title = entry.title,
-                                url = entry.url,
+                            EntryIcon(
+                                entry = entry,
                                 size = 46.dp,
                                 corner = 14.dp
                             )

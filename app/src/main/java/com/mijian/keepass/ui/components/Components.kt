@@ -2,6 +2,7 @@ package com.mijian.keepass.ui.components
 
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -45,7 +46,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -104,25 +107,36 @@ fun EntryAvatar(
     title: String,
     url: String = "",
     size: Dp = 48.dp,
-    corner: Dp = 16.dp
+    corner: Dp = 16.dp,
+    icon: ImageVector? = null,
+    customIcon: ImageBitmap? = null
 ) {
     val style = remember(title, url) { styleFor(title, url) }
     Box(
         modifier = Modifier
             .size(size)
             .clip(RoundedCornerShape(corner))
-            .background(Brush.linearGradient(style.gradient)),
+            .background(
+                if (customIcon != null) Brush.linearGradient(listOf(Color.White, Color.White))
+                else Brush.linearGradient(style.gradient)
+            ),
         contentAlignment = Alignment.Center
     ) {
-        if (style.icon != null) {
-            Icon(
-                imageVector = style.icon,
+        val resolvedIcon = icon ?: style.icon
+        when {
+            customIcon != null -> Image(
+                bitmap = customIcon,
+                contentDescription = null,
+                contentScale = ContentScale.Fit,
+                modifier = Modifier.size(size)
+            )
+            resolvedIcon != null -> Icon(
+                imageVector = resolvedIcon,
                 contentDescription = null,
                 tint = Color.White,
                 modifier = Modifier.size(size * 0.44f)
             )
-        } else {
-            Text(
+            else -> Text(
                 text = title.trim().take(1).uppercase().ifEmpty { "?" },
                 color = Color.White,
                 fontSize = (size.value * 0.4f).sp,

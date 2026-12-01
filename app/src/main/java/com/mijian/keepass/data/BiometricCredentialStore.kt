@@ -67,10 +67,18 @@ class BiometricCredentialStore(context: Context) {
             val payload = cipher.iv + encrypted
             prefs.edit()
                 .putString(blobKey(recordId), Base64.encodeToString(payload, Base64.NO_WRAP))
+                .remove(promptKey(recordId))
                 .apply()
         } finally {
             plain.fill(0)
         }
+    }
+
+    fun isPromptDismissed(recordId: String): Boolean =
+        prefs.getBoolean(promptKey(recordId), false)
+
+    fun markPromptDismissed(recordId: String) {
+        prefs.edit().putBoolean(promptKey(recordId), true).apply()
     }
 
     fun decrypt(recordId: String, cipher: Cipher): StoredUnlockCredential? {
@@ -86,7 +94,10 @@ class BiometricCredentialStore(context: Context) {
     }
 
     fun remove(recordId: String) {
-        prefs.edit().remove(blobKey(recordId)).apply()
+        prefs.edit()
+            .remove(blobKey(recordId))
+            .remove(promptKey(recordId))
+            .apply()
         runCatching {
             val keyStore = KeyStore.getInstance(KEYSTORE).apply { load(null) }
             if (keyStore.containsAlias(alias(recordId))) {
@@ -140,6 +151,8 @@ class BiometricCredentialStore(context: Context) {
     }
 
     private fun blobKey(recordId: String) = "credential_$recordId"
+
+    private fun promptKey(recordId: String) = "prompt_dismissed_$recordId"
 
     private fun encode(password: CharArray, keyFileData: ByteArray?): ByteArray {
         val passwordBytes = String(password).toByteArray(Charsets.UTF_8)
