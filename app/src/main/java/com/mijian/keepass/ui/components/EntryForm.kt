@@ -1,0 +1,238 @@
+package com.mijian.keepass.ui.components
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.VisibilityOff
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.kunzisoft.keepass.database.element.Group
+
+/**
+ * 条目编辑表单，新建与编辑共用。
+ * 密码字段内置生成面板入口，可自定义长度与字符集。
+ */
+@Composable
+fun EntryForm(
+    title: String,
+    onTitleChange: (String) -> Unit,
+    username: String,
+    onUsernameChange: (String) -> Unit,
+    password: String,
+    onPasswordChange: (String) -> Unit,
+    url: String,
+    onUrlChange: (String) -> Unit,
+    notes: String,
+    onNotesChange: (String) -> Unit,
+    groups: List<Group>,
+    selectedGroup: Group?,
+    onSelectGroup: (Group?) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var showPassword by remember { mutableStateOf(false) }
+    var showGenerator by remember { mutableStateOf(false) }
+
+    Column(modifier = modifier) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            EntryAvatar(
+                title = title,
+                url = url,
+                size = 56.dp,
+                corner = 18.dp
+            )
+            Spacer(Modifier.width(14.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = title.ifBlank { "未命名条目" },
+                    style = MaterialTheme.typography.titleMedium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Spacer(Modifier.height(3.dp))
+                Text(
+                    text = username.ifBlank { selectedGroup?.title ?: "未选择分组" },
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+
+        Spacer(Modifier.height(18.dp))
+
+        MijianCard {
+            EntryFormField(
+                label = "标题",
+                value = title,
+                placeholder = "例如 淘宝 / 公司邮箱",
+                onValueChange = onTitleChange,
+                keyboardType = KeyboardType.Text
+            )
+            Spacer(Modifier.height(12.dp))
+            EntryFormField(
+                label = "用户名 / 邮箱",
+                value = username,
+                placeholder = "登录账号",
+                onValueChange = onUsernameChange,
+                keyboardType = KeyboardType.Text
+            )
+            Spacer(Modifier.height(12.dp))
+            EntryFormField(
+                label = "密码",
+                value = password,
+                placeholder = "登录密码",
+                onValueChange = onPasswordChange,
+                keyboardType = KeyboardType.Password,
+                visualTransformation = if (showPassword) VisualTransformation.None
+                else PasswordVisualTransformation(),
+                trailingIcon = {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(
+                            onClick = { showGenerator = true },
+                            modifier = Modifier.size(38.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.AutoAwesome,
+                                contentDescription = "生成密码",
+                                tint = MaterialTheme.colorScheme.secondary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                        IconButton(
+                            onClick = { showPassword = !showPassword },
+                            modifier = Modifier.size(38.dp)
+                        ) {
+                            Icon(
+                                imageVector = if (showPassword) Icons.Rounded.VisibilityOff
+                                else Icons.Rounded.Visibility,
+                                contentDescription = "显示密码",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+                }
+            )
+            Spacer(Modifier.height(12.dp))
+            EntryFormField(
+                label = "网址",
+                value = url,
+                placeholder = "https://example.com",
+                onValueChange = onUrlChange,
+                keyboardType = KeyboardType.Uri
+            )
+            Spacer(Modifier.height(12.dp))
+            EntryFormField(
+                label = "备注",
+                value = notes,
+                placeholder = "可留空",
+                onValueChange = onNotesChange,
+                keyboardType = KeyboardType.Text,
+                singleLine = false,
+                minLines = 3
+            )
+        }
+
+        Spacer(Modifier.height(22.dp))
+
+        SectionHeader(title = "保存到分组")
+        Spacer(Modifier.height(10.dp))
+
+        if (groups.isEmpty()) {
+            Text(
+                text = "数据库暂无可用分组，条目将保存到根分组。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        } else {
+            LazyRow(
+                contentPadding = PaddingValues(vertical = 2.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                items(groups) { item ->
+                    GroupPill(
+                        text = item.title.ifBlank { "未命名分组" },
+                        selected = selectedGroup?.nodeId == item.nodeId,
+                        onClick = { onSelectGroup(item) }
+                    )
+                }
+            }
+        }
+    }
+
+    if (showGenerator) {
+        PasswordGeneratorSheet(
+            onDismissRequest = { showGenerator = false },
+            onUsePassword = { generated ->
+                onPasswordChange(generated)
+                showPassword = true
+                showGenerator = false
+            }
+        )
+    }
+}
+
+@Composable
+private fun EntryFormField(
+    label: String,
+    value: String,
+    placeholder: String,
+    onValueChange: (String) -> Unit,
+    keyboardType: KeyboardType,
+    singleLine: Boolean = true,
+    minLines: Int = 1,
+    visualTransformation: VisualTransformation = VisualTransformation.None,
+    trailingIcon: (@Composable () -> Unit)? = null
+) {
+    OutlinedTextField(
+        value = value,
+        onValueChange = onValueChange,
+        modifier = Modifier.fillMaxWidth(),
+        label = { Text(label) },
+        placeholder = { Text(placeholder) },
+        singleLine = singleLine,
+        minLines = minLines,
+        shape = RoundedCornerShape(14.dp),
+        visualTransformation = visualTransformation,
+        trailingIcon = trailingIcon,
+        keyboardOptions = KeyboardOptions(
+            keyboardType = keyboardType,
+            imeAction = if (singleLine) ImeAction.Next else ImeAction.Default
+        ),
+        colors = OutlinedTextFieldDefaults.colors(
+            focusedBorderColor = MaterialTheme.colorScheme.primary,
+            unfocusedBorderColor = MaterialTheme.colorScheme.outline
+        )
+    )
+}
