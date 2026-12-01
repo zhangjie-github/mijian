@@ -29,6 +29,7 @@ sealed interface Screen {
     data object Vault : Screen
     data class EntryDetail(val entry: Entry) : Screen
     data class AddEntry(val group: Group?) : Screen
+    data class EditEntry(val entry: Entry) : Screen
     data object Generator : Screen
     data object Settings : Screen
     data object WebDavOpen : Screen
@@ -291,10 +292,129 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun openEditEntry(entry: Entry) {
+        if (VaultRepository.session == null) {
+            showMessage("请先解锁数据库")
+            return
+        }
+        screen = Screen.EditEntry(entry)
+    }
+
+    /**
+     * 更新条目并写回文件。写盘失败时把字段恢复成修改前的值，
+     * 避免内存与文件不一致。
+     */
+    fun updateEntry(
+        entry: Entry,
+        group: Group?,
+        title: String,
+        username: String,
+        password: CharArray,
+        url: String,
+        notes: String
+    ) {
+        if (saving) return
+        if (title.isBlank()) {
+            showMessage("请填写条目标题")
+            return
+        }
+        saving = true
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val oldTitle = entry.title
+                    val oldUsername = entry.username
+                    val oldPassword = entry.password.copyOf()
+                    val oldUrl = entry.url
+                    val oldNotes = entry.notes
+                    val oldParent = entry.parent
+                    try {
+                        VaultRepository.updateEntry(
+                            entry = entry,
+                            group = group,
+                            title = title,
+                            username = username,
+                            password = password,
+                            url = url,
+                            notes = notes
+                        )
+                        VaultRepository.save(getApplication())
+                    } catch (error: Exception) {
+                        VaultRepository.updateEntry(
+                            entry = entry,
+                            group = oldParent,
+                            title = oldTitle,
+                            username = oldUsername,
+                            password = oldPassword,
+                            url = oldUrl,
+                            notes = oldNotes
+                        )
+                        oldPassword.fill('\u0000')
+                        throw error
+                    }
+                    VaultRepository.allEntries()
+                }.also {
+                    password.fill('\u0000')
+                }
+            }
+            saving = false
+            result.onSuccess { allEntries ->
+                entries = sortEntries(allEntries)
+                groups = VaultRepository.topGroups()
+                screen = Screen.EntryDetail(entry)
+                unlockedRecord?.let { databaseStore.touch(it) }
+                showMessage("修改已保存")
+            }.onFailure {
+                showMessage("保存失败：${it.message ?: "无法写入数据库"}")
+            }
+        }
+    }
+
+    /**
+     * 删除条目并写回文件。写盘失败时把条目放回原分组。
+     */
+    fun deleteEntry(entry: Entry) {
+        if (saving) return
+        val record = unlockedRecord ?: return
+        val titleText = entry.title
+        saving = true
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val parent = entry.parent
+                    VaultRepository.deleteEntry(entry)
+                    try {
+                        VaultRepository.save(getApplication())
+                    } catch (error: Exception) {
+                        if (parent != null) {
+                            parent.addChildEntry(entry)
+                            entry.parent = parent
+                        }
+                        throw error
+                    }
+                    VaultRepository.allEntries()
+                }
+            }
+            saving = false
+            result.onSuccess { allEntries ->
+                entries = sortEntries(allEntries)
+                groups = VaultRepository.topGroups()
+                selectedGroup = null
+                searchQuery = ""
+                screen = Screen.Vault
+                databaseStore.touch(record)
+                showMessage("已删除「$titleText」")
+            }.onFailure {
+                showMessage("删除失败：${it.message ?: "无法写入数据库"}")
+            }
+        }
+    }
+
     fun goBack() {
         screen = when (val current = screen) {
             is Screen.EntryDetail -> Screen.Vault
             is Screen.AddEntry -> Screen.Vault
+            is Screen.EditEntry -> Screen.EntryDetail(current.entry)
             is Screen.Unlock -> Screen.Home
             is Screen.Vault -> {
                 lock(goHome = true)

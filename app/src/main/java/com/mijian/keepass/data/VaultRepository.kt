@@ -98,6 +98,44 @@ object VaultRepository {
     }
 
     /**
+     * 更新条目字段；[group] 与当前父分组不同则一并移动到该分组。
+     * 仅修改内存中的数据库，落盘需调用 [save]。
+     */
+    fun updateEntry(
+        entry: Entry,
+        group: Group?,
+        title: String,
+        username: String,
+        password: CharArray,
+        url: String,
+        notes: String
+    ) {
+        entry.title = title.trim()
+        entry.username = username.trim()
+        entry.password = password.copyOf()
+        entry.url = url.trim()
+        entry.notes = notes.trim()
+
+        val currentParent = entry.parent
+        if (group != null && currentParent?.nodeId != group.nodeId) {
+            currentParent?.removeChildEntry(entry)
+            currentParent?.touch(modified = true, touchParents = true)
+            group.addChildEntry(entry)
+            entry.parent = group
+        }
+        entry.touch(modified = true, touchParents = true)
+    }
+
+    /**
+     * 从所属分组中移除条目。仅修改内存中的数据库，落盘需调用 [save]。
+     */
+    fun deleteEntry(entry: Entry) {
+        val parent = entry.parent ?: return
+        parent.removeChildEntry(entry)
+        parent.touch(modified = true, touchParents = true)
+    }
+
+    /**
      * 把内存中的数据库写回本地文件。
      *
      * masterCredential 传 null，KDBX 会复用解锁时缓存的复合密钥，

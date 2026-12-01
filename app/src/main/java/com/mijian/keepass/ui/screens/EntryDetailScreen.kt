@@ -27,17 +27,21 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Launch
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -73,6 +77,7 @@ import kotlinx.coroutines.delay
 fun EntryDetailScreen(viewModel: AppViewModel, entry: Entry) {
     val context = LocalContext.current
     var tick by remember { mutableIntStateOf(0) }
+    var showDeleteDialog by remember(entry) { mutableStateOf(false) }
     LaunchedEffect(entry) {
         while (true) {
             delay(1_000)
@@ -122,6 +127,14 @@ fun EntryDetailScreen(viewModel: AppViewModel, entry: Entry) {
                 color = MaterialTheme.colorScheme.onBackground
             )
             Spacer(Modifier.weight(1f))
+            IconCircleButton(
+                icon = Icons.Rounded.Edit,
+                contentDescription = "编辑条目",
+                onClick = { viewModel.openEditEntry(entry) },
+                tint = MaterialTheme.colorScheme.primary,
+                background = MaterialTheme.colorScheme.primary.copy(alpha = 0.1f)
+            )
+            Spacer(Modifier.width(8.dp))
             IconCircleButton(
                 icon = Icons.Rounded.Lock,
                 contentDescription = "锁定",
@@ -205,7 +218,74 @@ fun EntryDetailScreen(viewModel: AppViewModel, entry: Entry) {
 
             Spacer(Modifier.height(14.dp))
             MetadataCard(entry)
+
+            Spacer(Modifier.height(14.dp))
+            DeleteEntryButton(
+                enabled = !viewModel.saving,
+                onClick = { showDeleteDialog = true }
+            )
             Spacer(Modifier.height(30.dp))
+        }
+    }
+
+    if (showDeleteDialog) {
+        val displayName = entry.title.ifBlank { "未命名条目" }
+        AlertDialog(
+            onDismissRequest = { showDeleteDialog = false },
+            icon = {
+                Icon(
+                    imageVector = Icons.Rounded.DeleteOutline,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.error
+                )
+            },
+            title = { Text("删除这个条目？") },
+            text = {
+                Text("「$displayName」将从数据库中移除，此操作无法撤销。")
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showDeleteDialog = false
+                        viewModel.deleteEntry(entry)
+                    }
+                ) {
+                    Text("删除", color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDeleteDialog = false }) {
+                    Text("取消")
+                }
+            }
+        )
+    }
+}
+
+@Composable
+private fun DeleteEntryButton(enabled: Boolean, onClick: () -> Unit) {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(18.dp))
+            .background(MaterialTheme.colorScheme.error.copy(alpha = 0.08f))
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(vertical = 15.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(
+                imageVector = Icons.Rounded.DeleteOutline,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.error,
+                modifier = Modifier.size(18.dp)
+            )
+            Spacer(Modifier.width(8.dp))
+            Text(
+                text = "删除条目",
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.error
+            )
         }
     }
 }
