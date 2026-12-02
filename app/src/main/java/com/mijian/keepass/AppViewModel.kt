@@ -90,6 +90,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     var message by mutableStateOf<UiMessage?>(null)
         private set
 
+    /** 每次进入后台加一，用于重置解锁页的输入状态。 */
+    var lockEpoch by mutableStateOf(0)
+        private set
+
+    private var inBackground = false
+
     init {
         refreshDatabases()
         openLastDatabase()
@@ -181,12 +187,22 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             unlocking = false
             result.onSuccess { allEntries ->
                 databaseStore.touch(record)
-                unlockedRecord = record
-                entries = sortEntries(allEntries)
-                groups = VaultRepository.topGroups()
-                selectedGroup = null
-                searchQuery = ""
-                screen = Screen.Vault
+                if (inBackground) {
+                    // 解锁期间已切到后台，不要在后台保留已解锁的数据库
+                    VaultRepository.lock()
+                    entries = emptyList()
+                    groups = emptyList()
+                    selectedGroup = null
+                    searchQuery = ""
+                    screen = Screen.Unlock(record)
+                } else {
+                    unlockedRecord = record
+                    entries = sortEntries(allEntries)
+                    groups = VaultRepository.topGroups()
+                    selectedGroup = null
+                    searchQuery = ""
+                    screen = Screen.Vault
+                }
                 refreshDatabases()
             }.onFailure {
                 unlockError = friendlyUnlockError(it)
@@ -205,14 +221,24 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         showMessage("数据库已锁定")
     }
 
-    fun lockSilently() {
+    fun onAppForeground() {
+        inBackground = false
+    }
+
+    /**
+     * 应用进入后台时立即锁定，返回前台后停留在该数据库的解锁页。
+     */
+    fun lockForBackground() {
+        inBackground = true
+        lockEpoch++
+        val record = unlockedRecord ?: return
         VaultRepository.lock()
         unlockedRecord = null
         entries = emptyList()
         groups = emptyList()
         selectedGroup = null
         searchQuery = ""
-        screen = Screen.Home
+        screen = Screen.Unlock(record)
     }
 
     fun selectGroup(group: Group?) {
@@ -279,13 +305,15 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             }
             saving = false
             result.onSuccess { allEntries ->
-                entries = sortEntries(allEntries)
-                groups = VaultRepository.topGroups()
-                selectedGroup = null
-                searchQuery = ""
-                screen = Screen.Vault
+                if (!inBackground) {
+                    entries = sortEntries(allEntries)
+                    groups = VaultRepository.topGroups()
+                    selectedGroup = null
+                    searchQuery = ""
+                    screen = Screen.Vault
+                    showMessage("已保存「${title.trim()}」")
+                }
                 unlockedRecord?.let { databaseStore.touch(it) }
-                showMessage("已保存「${title.trim()}」")
             }.onFailure {
                 showMessage("保存失败：${it.message ?: "无法写入数据库"}")
             }
@@ -359,11 +387,13 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             }
             saving = false
             result.onSuccess { allEntries ->
-                entries = sortEntries(allEntries)
-                groups = VaultRepository.topGroups()
-                screen = Screen.EntryDetail(entry)
+                if (!inBackground) {
+                    entries = sortEntries(allEntries)
+                    groups = VaultRepository.topGroups()
+                    screen = Screen.EntryDetail(entry)
+                    showMessage("修改已保存")
+                }
                 unlockedRecord?.let { databaseStore.touch(it) }
-                showMessage("修改已保存")
             }.onFailure {
                 showMessage("保存失败：${it.message ?: "无法写入数据库"}")
             }
@@ -397,13 +427,15 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             }
             saving = false
             result.onSuccess { allEntries ->
-                entries = sortEntries(allEntries)
-                groups = VaultRepository.topGroups()
-                selectedGroup = null
-                searchQuery = ""
-                screen = Screen.Vault
+                if (!inBackground) {
+                    entries = sortEntries(allEntries)
+                    groups = VaultRepository.topGroups()
+                    selectedGroup = null
+                    searchQuery = ""
+                    screen = Screen.Vault
+                    showMessage("已删除「$titleText」")
+                }
                 databaseStore.touch(record)
-                showMessage("已删除「$titleText」")
             }.onFailure {
                 showMessage("删除失败：${it.message ?: "无法写入数据库"}")
             }
@@ -439,8 +471,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun visibleEntries(): List<Entry> {
         val base = selectedGroup?.let { VaultRepository.collectEntries(it) } ?: entries
         val query = searchQuery.trim()
-        if (query.isEmpty()) return base
-        return base.filter { entryMatches(it, query) }
+        val filtered = if (query.isEmpty()) base else base.filter { entryMatches(it, query) }
+        return sortEntries(filtered)
     }
 
     private fun entryMatches(entry: Entry, query: String): Boolean {

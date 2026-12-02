@@ -150,13 +150,13 @@ fun VaultScreen(viewModel: AppViewModel) {
                 )
             }
 
-            Spacer(Modifier.height(16.dp))
+            Spacer(Modifier.height(12.dp))
             SearchField(
                 value = viewModel.searchQuery,
                 onValueChange = { viewModel.searchQuery = it },
                 modifier = Modifier.padding(horizontal = 20.dp)
             )
-            Spacer(Modifier.height(14.dp))
+            Spacer(Modifier.height(10.dp))
 
             LazyRow(
                 contentPadding = PaddingValues(horizontal = 20.dp),
@@ -181,7 +181,7 @@ fun VaultScreen(viewModel: AppViewModel) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 22.dp, vertical = 12.dp),
+                    .padding(horizontal = 22.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
@@ -223,8 +223,8 @@ fun VaultScreen(viewModel: AppViewModel) {
             } else {
                 LazyColumn(
                     modifier = Modifier.weight(1f),
-                    contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 16.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                    contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     itemsIndexed(visibleEntries) { _, entry ->
                         EntryRow(
@@ -325,10 +325,10 @@ private fun EntryRow(
 ) {
     val title = entry.title.ifBlank { "未命名条目" }
     val username = entry.username
-    MijianCard(onClick = onClick, contentPadding = 14.dp) {
+    MijianCard(onClick = onClick, contentPadding = 10.dp) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            EntryIcon(entry = entry, size = 48.dp, corner = 15.dp)
-            Spacer(Modifier.width(13.dp))
+            EntryIcon(entry = entry, size = 42.dp, corner = 13.dp)
+            Spacer(Modifier.width(11.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
@@ -352,7 +352,7 @@ private fun EntryRow(
                         )
                     }
                 }
-                Spacer(Modifier.height(3.dp))
+                Spacer(Modifier.height(2.dp))
                 Text(
                     text = username.ifBlank { entry.url.ifBlank { "点击查看详情" } },
                     style = MaterialTheme.typography.labelMedium,
@@ -361,14 +361,14 @@ private fun EntryRow(
                     overflow = TextOverflow.Ellipsis
                 )
             }
-            Spacer(Modifier.width(8.dp))
+            Spacer(Modifier.width(6.dp))
             IconCircleButton(
                 icon = Icons.Rounded.ContentCopy,
                 contentDescription = "复制密码",
                 onClick = onCopyPassword,
                 tint = MaterialTheme.colorScheme.primary,
                 background = MaterialTheme.colorScheme.primary.copy(alpha = 0.1f),
-                size = 38.dp
+                size = 34.dp
             )
         }
     }

@@ -14,7 +14,6 @@ import com.mijian.keepass.ui.theme.MijianTheme
 class MainActivity : FragmentActivity() {
 
     private val viewModel: AppViewModel by viewModels()
-    private var backgroundAt: Long = 0L
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -31,17 +30,14 @@ class MainActivity : FragmentActivity() {
 
     override fun onStart() {
         super.onStart()
-        if (backgroundAt > 0 && System.currentTimeMillis() - backgroundAt > AUTO_LOCK_MS) {
-            viewModel.lockSilently()
-        }
-        backgroundAt = 0L
+        viewModel.onAppForeground()
         viewModel.refreshAfterExternalChange()
     }
 
     override fun onStop() {
         super.onStop()
         if (!isChangingConfigurations) {
-            backgroundAt = System.currentTimeMillis()
+            viewModel.lockForBackground()
         }
     }
 
@@ -54,7 +50,4 @@ class MainActivity : FragmentActivity() {
         }
     }
 
-    private companion object {
-        const val AUTO_LOCK_MS = 5 * 60 * 1000L
-    }
 }
