@@ -40,7 +40,6 @@ import com.mijian.keepass.ui.components.MainBottomBar
 import com.mijian.keepass.ui.screens.AddEntryScreen
 import com.mijian.keepass.ui.screens.EditEntryScreen
 import com.mijian.keepass.ui.screens.EntryDetailScreen
-import com.mijian.keepass.ui.screens.GeneratorScreen
 import com.mijian.keepass.ui.screens.HomeScreen
 import com.mijian.keepass.ui.screens.SettingsScreen
 import com.mijian.keepass.ui.screens.UnlockScreen
@@ -82,7 +81,6 @@ fun MijianApp(
                 is Screen.EntryDetail -> EntryDetailScreen(viewModel, screen.entry)
                 is Screen.AddEntry -> AddEntryScreen(viewModel, screen.group)
                 is Screen.EditEntry -> EditEntryScreen(viewModel, screen.entry)
-                is Screen.Generator -> GeneratorScreen(viewModel)
                 is Screen.Settings -> SettingsScreen(
                     viewModel = viewModel,
                     onOpenAutofillSettings = onOpenAutofillSettings

@@ -25,7 +25,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Cloud
 import androidx.compose.material.icons.rounded.CloudDone
@@ -83,7 +82,7 @@ fun HomeScreen(
         contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 36.dp)
     ) {
         item {
-            HomeTopBar(onSettings = { viewModel.selectTab(2) })
+            HomeTopBar(onSettings = { viewModel.selectTab(1) })
             Spacer(Modifier.height(22.dp))
         }
         item {
@@ -117,14 +116,6 @@ fun HomeScreen(
                     gradient = BrandGradientBlue,
                     modifier = Modifier.weight(1f),
                     onClick = { importLauncher.launch(arrayOf("*/*")) }
-                )
-                QuickAction(
-                    icon = Icons.Rounded.AutoAwesome,
-                    title = "生成器",
-                    subtitle = "强密码",
-                    gradient = listOf(Color(0xFFFFB35C), Color(0xFFFF6B9A)),
-                    modifier = Modifier.weight(1f),
-                    onClick = { viewModel.selectTab(1) }
                 )
                 QuickAction(
                     icon = Icons.Rounded.Fingerprint,

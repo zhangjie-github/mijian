@@ -63,6 +63,7 @@ import androidx.compose.ui.unit.sp
 import com.kunzisoft.keepass.database.element.Entry
 import com.kunzisoft.keepass.database.element.Field
 import com.mijian.keepass.AppViewModel
+import com.mijian.keepass.data.ExtraFields
 import com.mijian.keepass.ui.components.EntryIcon
 import com.mijian.keepass.ui.components.IconCircleButton
 import com.mijian.keepass.ui.components.MijianCard
@@ -202,13 +203,8 @@ fun EntryDetailScreen(viewModel: AppViewModel, entry: Entry) {
 
             val extraFields = remember(entry) {
                 entry.getExtraFields().filter {
-                    val name = it.name.lowercase()
                     (it.protectedValue.toString().isNotBlank() || it.name.isNotBlank()) &&
-                        !name.startsWith("otp") &&
-                        !name.startsWith("totp") &&
-                        !name.startsWith("hmacotp") &&
-                        !name.startsWith("timeotp") &&
-                        !name.startsWith("kp2a_url")
+                        !ExtraFields.isReserved(it.name)
                 }
             }
             if (extraFields.isNotEmpty()) {

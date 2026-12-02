@@ -24,7 +24,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AccountBalance
 import androidx.compose.material.icons.rounded.AccountBalanceWallet
-import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.ChatBubble
 import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.Email
@@ -307,7 +306,6 @@ fun MainBottomBar(
 ) {
     val items = listOf(
         "密码库" to Icons.Rounded.GridView,
-        "生成器" to Icons.Rounded.AutoAwesome,
         "设置" to Icons.Rounded.Settings
     )
     Box(

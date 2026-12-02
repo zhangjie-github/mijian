@@ -26,8 +26,9 @@
 - 条目按标题排序，中文按拼音、英文按字母
 - 新建、编辑、删除条目，支持跨分组移动
 - 选择 69 个 KeePass 标准图标；数据库中的自定义图标可正确显示
+- 自定义字段：支持字段名、值、保护开关，以及新增、修改、删除
 - TOTP 验证码展示与复制
-- 密码生成器，可调整长度与字符集
+- 新建/编辑条目时内置密码生成器，可调整长度与字符集
 
 ### WebDAV 同步
 
@@ -48,9 +49,9 @@
 |:---:|:---:|:---:|
 | <img src="screenshots/64_compact_list.png" width="240" /> | <img src="screenshots/68_icon_picker.png" width="240" /> | <img src="screenshots/22_webdav_listing.png" width="240" /> |
 
-| 指纹解锁 | 自动填充 | 密码生成器 |
+| 指纹解锁 | 自动填充 | 自定义字段 |
 |:---:|:---:|:---:|
-| <img src="screenshots/46_unlock_biometric.png" width="240" /> | <img src="screenshots/13_autofill_filled.png" width="240" /> | <img src="screenshots/05_generator.png" width="240" /> |
+| <img src="screenshots/46_unlock_biometric.png" width="240" /> | <img src="screenshots/13_autofill_filled.png" width="240" /> | <img src="screenshots/88_detail_fields.png" width="240" /> |
 
 ## 技术栈
 

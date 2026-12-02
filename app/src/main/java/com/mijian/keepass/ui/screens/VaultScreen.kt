@@ -127,7 +127,7 @@ fun VaultScreen(viewModel: AppViewModel) {
                     IconCircleButton(
                         icon = Icons.Rounded.Cloud,
                         contentDescription = "云同步",
-                        onClick = { viewModel.selectTab(2) },
+                        onClick = { viewModel.selectTab(1) },
                         tint = MaterialTheme.colorScheme.tertiary,
                         background = MaterialTheme.colorScheme.tertiary.copy(alpha = 0.1f)
                     )

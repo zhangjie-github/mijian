@@ -23,7 +23,11 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
@@ -36,6 +40,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -52,8 +57,21 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import com.kunzisoft.keepass.database.element.Entry
+import com.kunzisoft.keepass.database.element.Field
 import com.kunzisoft.keepass.database.element.Group
 import com.kunzisoft.keepass.database.element.icon.IconImageStandard
+import com.kunzisoft.keepass.database.element.security.ProtectedString
+
+data class CustomFieldDraft(
+    val id: Long,
+    val name: String,
+    val value: String,
+    val protect: Boolean
+)
+
+fun List<CustomFieldDraft>.toExtraFields(): List<Field> =
+    filterNot { it.name.isBlank() && it.value.isBlank() }
+        .map { Field(it.name.trim(), ProtectedString(it.protect, it.value)) }
 
 /**
  * 条目编辑表单，新建与编辑共用。
@@ -73,6 +91,8 @@ fun EntryForm(
     onNotesChange: (String) -> Unit,
     iconId: Int,
     onIconChange: (Int) -> Unit,
+    extraFields: List<CustomFieldDraft>,
+    onExtraFieldsChange: (List<CustomFieldDraft>) -> Unit,
     groups: List<Group>,
     selectedGroup: Group?,
     onSelectGroup: (Group?) -> Unit,
@@ -213,6 +233,53 @@ fun EntryForm(
 
         Spacer(Modifier.height(22.dp))
 
+        SectionHeader(title = "自定义字段")
+        Spacer(Modifier.height(10.dp))
+        if (extraFields.isEmpty()) {
+            Text(
+                text = "可选，用于保存 PIN、安全问题、API Key 等额外信息。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(Modifier.height(6.dp))
+        } else {
+            extraFields.forEachIndexed { index, field ->
+                if (index > 0) Spacer(Modifier.height(8.dp))
+                CustomFieldEditor(
+                    field = field,
+                    onChange = { updated ->
+                        onExtraFieldsChange(extraFields.map { if (it.id == updated.id) updated else it })
+                    },
+                    onDelete = {
+                        onExtraFieldsChange(extraFields.filterNot { it.id == field.id })
+                    }
+                )
+            }
+            Spacer(Modifier.height(6.dp))
+        }
+        TextButton(
+            onClick = {
+                onExtraFieldsChange(
+                    extraFields + CustomFieldDraft(
+                        id = System.nanoTime(),
+                        name = "",
+                        value = "",
+                        protect = false
+                    )
+                )
+            }
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Add,
+                contentDescription = null,
+                modifier = Modifier.size(18.dp)
+            )
+            Spacer(Modifier.width(6.dp))
+            Text("添加字段")
+        }
+
+        Spacer(Modifier.height(22.dp))
+
         SectionHeader(title = "保存到分组")
         Spacer(Modifier.height(10.dp))
 
@@ -341,6 +408,86 @@ private fun IconChoice(id: Int, selected: Boolean, onClick: () -> Unit) {
 }
 
 @Composable
+private fun CustomFieldEditor(
+    field: CustomFieldDraft,
+    onChange: (CustomFieldDraft) -> Unit,
+    onDelete: () -> Unit
+) {
+    var revealed by remember(field.id) { mutableStateOf(!field.protect) }
+    LaunchedEffect(field.protect) {
+        if (field.protect) revealed = false
+    }
+
+    val valueTrailingIcon: (@Composable () -> Unit)? = if (field.protect) {
+        {
+            IconButton(
+                onClick = { revealed = !revealed },
+                modifier = Modifier.size(38.dp)
+            ) {
+                Icon(
+                    imageVector = if (revealed) Icons.Rounded.VisibilityOff
+                    else Icons.Rounded.Visibility,
+                    contentDescription = if (revealed) "隐藏字段值" else "显示字段值",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+        }
+    } else {
+        null
+    }
+
+    MijianCard(contentPadding = 12.dp) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            EntryFormField(
+                label = "字段名",
+                value = field.name,
+                placeholder = "例如 PIN",
+                onValueChange = { onChange(field.copy(name = it)) },
+                keyboardType = KeyboardType.Text,
+                modifier = Modifier.weight(1f)
+            )
+            Spacer(Modifier.width(4.dp))
+            IconButton(
+                onClick = { onChange(field.copy(protect = !field.protect)) },
+                modifier = Modifier.size(38.dp)
+            ) {
+                Icon(
+                    imageVector = if (field.protect) Icons.Rounded.Lock
+                    else Icons.Rounded.LockOpen,
+                    contentDescription = if (field.protect) "取消字段保护" else "保护字段值",
+                    tint = if (field.protect) MaterialTheme.colorScheme.primary
+                    else MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+            IconButton(onClick = onDelete, modifier = Modifier.size(38.dp)) {
+                Icon(
+                    imageVector = Icons.Rounded.DeleteOutline,
+                    contentDescription = "删除字段",
+                    tint = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        EntryFormField(
+            label = "值",
+            value = field.value,
+            placeholder = "字段内容",
+            onValueChange = { onChange(field.copy(value = it)) },
+            keyboardType = KeyboardType.Text,
+            visualTransformation = if (field.protect && !revealed) {
+                PasswordVisualTransformation()
+            } else {
+                VisualTransformation.None
+            },
+            trailingIcon = valueTrailingIcon
+        )
+    }
+}
+
+@Composable
 private fun EntryFormField(
     label: String,
     value: String,
@@ -350,12 +497,13 @@ private fun EntryFormField(
     singleLine: Boolean = true,
     minLines: Int = 1,
     visualTransformation: VisualTransformation = VisualTransformation.None,
-    trailingIcon: (@Composable () -> Unit)? = null
+    trailingIcon: (@Composable () -> Unit)? = null,
+    modifier: Modifier = Modifier
 ) {
     OutlinedTextField(
         value = value,
         onValueChange = onValueChange,
-        modifier = Modifier.fillMaxWidth(),
+        modifier = modifier.fillMaxWidth(),
         label = { Text(label) },
         placeholder = { Text(placeholder) },
         singleLine = singleLine,

@@ -502,7 +502,7 @@ fun SettingsScreen(
             }
         }
 
-        MainBottomBar(selectedIndex = 2, onSelect = viewModel::selectTab)
+        MainBottomBar(selectedIndex = 1, onSelect = viewModel::selectTab)
     }
 }
 

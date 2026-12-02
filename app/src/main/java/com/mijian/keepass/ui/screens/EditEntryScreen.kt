@@ -34,8 +34,11 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.unit.dp
 import com.kunzisoft.keepass.database.element.Entry
 import com.mijian.keepass.AppViewModel
+import com.mijian.keepass.data.ExtraFields
+import com.mijian.keepass.ui.components.CustomFieldDraft
 import com.mijian.keepass.ui.components.EntryForm
 import com.mijian.keepass.ui.components.GradientButton
+import com.mijian.keepass.ui.components.toExtraFields
 import com.mijian.keepass.ui.components.IconCircleButton
 import com.mijian.keepass.ui.theme.backgroundBrush
 
@@ -51,6 +54,18 @@ fun EditEntryScreen(viewModel: AppViewModel, entry: Entry) {
     var notes by remember(entry) { mutableStateOf(entry.notes) }
     var iconId by remember(entry) { mutableStateOf(entry.icon.standard.id) }
     var iconChanged by remember(entry) { mutableStateOf(false) }
+    var extraFields by remember(entry) {
+        mutableStateOf(
+            ExtraFields.editable(entry).mapIndexed { index, field ->
+                CustomFieldDraft(
+                    id = index.toLong(),
+                    name = field.name,
+                    value = field.protectedValue.toString(),
+                    protect = field.protectedValue.isProtected
+                )
+            }
+        )
+    }
 
     val candidates = remember(viewModel.groups, entry) {
         val list = viewModel.groups.toMutableList()
@@ -117,6 +132,8 @@ fun EditEntryScreen(viewModel: AppViewModel, entry: Entry) {
                     iconId = it
                     iconChanged = true
                 },
+                extraFields = extraFields,
+                onExtraFieldsChange = { extraFields = it },
                 groups = candidates,
                 selectedGroup = targetGroup,
                 onSelectGroup = { targetGroup = it },
@@ -144,7 +161,8 @@ fun EditEntryScreen(viewModel: AppViewModel, entry: Entry) {
                         password = password.toCharArray(),
                         url = url,
                         notes = notes,
-                        iconId = if (iconChanged) iconId else null
+                        iconId = if (iconChanged) iconId else null,
+                        extraFields = extraFields.toExtraFields()
                     )
                 }
             )

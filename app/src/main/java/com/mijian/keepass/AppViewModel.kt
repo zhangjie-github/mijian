@@ -8,9 +8,11 @@ import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.kunzisoft.keepass.database.element.Entry
+import com.kunzisoft.keepass.database.element.Field
 import com.kunzisoft.keepass.database.element.Group
 import com.mijian.keepass.data.DatabaseRecord
 import com.mijian.keepass.data.DatabaseStore
+import com.mijian.keepass.data.ExtraFields
 import com.mijian.keepass.data.SyncConfigStore
 import com.mijian.keepass.data.VaultRepository
 import com.mijian.keepass.data.WebDavClient
@@ -30,7 +32,6 @@ sealed interface Screen {
     data class EntryDetail(val entry: Entry) : Screen
     data class AddEntry(val group: Group?) : Screen
     data class EditEntry(val entry: Entry) : Screen
-    data object Generator : Screen
     data object Settings : Screen
     data object WebDavOpen : Screen
 }
@@ -271,11 +272,16 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         password: CharArray,
         url: String,
         notes: String,
-        iconId: Int
+        iconId: Int,
+        extraFields: List<Field> = emptyList()
     ) {
         if (saving) return
         if (title.isBlank()) {
             showMessage("请填写条目标题")
+            return
+        }
+        validateExtraFields(extraFields)?.let {
+            showMessage(it)
             return
         }
         saving = true
@@ -292,7 +298,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                         password = password,
                         url = url,
                         notes = notes,
-                        iconId = iconId
+                        iconId = iconId,
+                        extraFields = extraFields
                     )
                     try {
                         VaultRepository.save(getApplication())
@@ -342,11 +349,16 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         password: CharArray,
         url: String,
         notes: String,
-        iconId: Int?
+        iconId: Int?,
+        extraFields: List<Field>
     ) {
         if (saving) return
         if (title.isBlank()) {
             showMessage("请填写条目标题")
+            return
+        }
+        validateExtraFields(extraFields)?.let {
+            showMessage(it)
             return
         }
         saving = true
@@ -360,6 +372,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     val oldNotes = entry.notes
                     val oldParent = entry.parent
                     val oldIcon = entry.icon
+                    val oldExtraFields = ExtraFields.editable(entry).map { Field(it) }
                     try {
                         VaultRepository.updateEntry(
                             entry = entry,
@@ -369,7 +382,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                             password = password,
                             url = url,
                             notes = notes,
-                            iconId = iconId
+                            iconId = iconId,
+                            extraFields = extraFields
                         )
                         VaultRepository.save(getApplication())
                     } catch (error: Exception) {
@@ -381,7 +395,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                             password = oldPassword,
                             url = oldUrl,
                             notes = oldNotes,
-                            iconId = null
+                            iconId = null,
+                            extraFields = oldExtraFields
                         )
                         entry.icon = oldIcon
                         oldPassword.fill('\u0000')
@@ -459,7 +474,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 lock(goHome = true)
                 Screen.Home
             }
-            is Screen.Generator, is Screen.Settings -> {
+            is Screen.Settings -> {
                 if (VaultRepository.session != null) Screen.Vault else Screen.Home
             }
             is Screen.WebDavOpen -> Screen.Home
@@ -470,7 +485,6 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun selectTab(index: Int) {
         screen = when (index) {
             0 -> if (VaultRepository.session != null) Screen.Vault else Screen.Home
-            1 -> Screen.Generator
             else -> Screen.Settings
         }
     }
@@ -496,6 +510,25 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun sortEntries(source: List<Entry>): List<Entry> {
         return source.sortedWith { a, b -> collator.compare(a.title, b.title) }
+    }
+
+    private fun validateExtraFields(fields: List<Field>): String? {
+        if (fields.any { it.name.isBlank() && it.protectedValue.length() > 0 }) {
+            return "请填写自定义字段名称"
+        }
+        if (fields.any {
+                it.name.isNotBlank() &&
+                    (ExtraFields.isReserved(it.name) || ExtraFields.isStandard(it.name))
+            }
+        ) {
+            return "自定义字段名称不可用"
+        }
+        val names = fields.filter { it.name.isNotBlank() }
+            .map { it.name.trim().lowercase(Locale.ROOT) }
+        if (names.size != names.distinct().size) {
+            return "自定义字段名称不能重复"
+        }
+        return null
     }
 
     private fun friendlyUnlockError(error: Throwable): String {

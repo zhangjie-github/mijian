@@ -35,8 +35,10 @@ import androidx.compose.ui.unit.dp
 import com.kunzisoft.keepass.database.element.Group
 import com.kunzisoft.keepass.database.element.icon.IconImageStandard
 import com.mijian.keepass.AppViewModel
+import com.mijian.keepass.ui.components.CustomFieldDraft
 import com.mijian.keepass.ui.components.EntryForm
 import com.mijian.keepass.ui.components.GradientButton
+import com.mijian.keepass.ui.components.toExtraFields
 import com.mijian.keepass.ui.components.IconCircleButton
 import com.mijian.keepass.ui.theme.backgroundBrush
 
@@ -51,6 +53,7 @@ fun AddEntryScreen(viewModel: AppViewModel, group: Group?) {
     var url by remember { mutableStateOf("") }
     var notes by remember { mutableStateOf("") }
     var iconId by remember { mutableStateOf(IconImageStandard.KEY_ID) }
+    var extraFields by remember { mutableStateOf<List<CustomFieldDraft>>(emptyList()) }
 
     val candidates = remember(viewModel.groups, group) {
         val list = viewModel.groups.toMutableList()
@@ -113,6 +116,8 @@ fun AddEntryScreen(viewModel: AppViewModel, group: Group?) {
                 onNotesChange = { notes = it },
                 iconId = iconId,
                 onIconChange = { iconId = it },
+                extraFields = extraFields,
+                onExtraFieldsChange = { extraFields = it },
                 groups = candidates,
                 selectedGroup = targetGroup,
                 onSelectGroup = { targetGroup = it }
@@ -139,7 +144,8 @@ fun AddEntryScreen(viewModel: AppViewModel, group: Group?) {
                         password = password.toCharArray(),
                         url = url,
                         notes = notes,
-                        iconId = iconId
+                        iconId = iconId,
+                        extraFields = extraFields.toExtraFields()
                     )
                 }
             )

@@ -4,6 +4,7 @@ import android.content.Context
 import com.kunzisoft.keepass.database.crypto.kdf.Limits
 import com.kunzisoft.keepass.database.element.Database
 import com.kunzisoft.keepass.database.element.Entry
+import com.kunzisoft.keepass.database.element.Field
 import com.kunzisoft.keepass.database.element.Group
 import com.kunzisoft.keepass.database.element.MasterCredential
 import com.kunzisoft.keepass.database.element.entry.EntryKDBX
@@ -86,7 +87,8 @@ object VaultRepository {
         password: CharArray,
         url: String,
         notes: String,
-        iconId: Int = IconImageStandard.KEY_ID
+        iconId: Int = IconImageStandard.KEY_ID,
+        extraFields: List<Field> = emptyList()
     ): Entry {
         val entry = Entry(EntryKDBX())
         entry.title = title.trim()
@@ -95,6 +97,9 @@ object VaultRepository {
         entry.url = url.trim()
         entry.notes = notes.trim()
         entry.icon = IconImage(IconImageStandard(iconId))
+        extraFields.filter { it.name.isNotBlank() }.forEach {
+            entry.putExtraField(Field(it.name.trim(), it.protectedValue))
+        }
         group.addChildEntry(entry)
         entry.parent = group
         entry.touch(modified = true, touchParents = true)
@@ -113,7 +118,8 @@ object VaultRepository {
         password: CharArray,
         url: String,
         notes: String,
-        iconId: Int? = null
+        iconId: Int? = null,
+        extraFields: List<Field>? = null
     ) {
         entry.title = title.trim()
         entry.username = username.trim()
@@ -122,6 +128,15 @@ object VaultRepository {
         entry.notes = notes.trim()
         if (iconId != null) {
             entry.icon = IconImage(IconImageStandard(iconId))
+        }
+        if (extraFields != null) {
+            // 仅替换可编辑字段，OTP / KP2A 等保留字段原样保留
+            entry.getExtraFields()
+                .filterNot { ExtraFields.isReserved(it.name) }
+                .forEach { entry.entryKDBX?.removeField(it.name) }
+            extraFields.filter { it.name.isNotBlank() }.forEach {
+                entry.putExtraField(Field(it.name.trim(), it.protectedValue))
+            }
         }
 
         val currentParent = entry.parent
