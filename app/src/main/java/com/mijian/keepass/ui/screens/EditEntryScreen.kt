@@ -49,6 +49,8 @@ fun EditEntryScreen(viewModel: AppViewModel, entry: Entry) {
     var password by remember(entry) { mutableStateOf(String(entry.password)) }
     var url by remember(entry) { mutableStateOf(entry.url) }
     var notes by remember(entry) { mutableStateOf(entry.notes) }
+    var iconId by remember(entry) { mutableStateOf(entry.icon.standard.id) }
+    var iconChanged by remember(entry) { mutableStateOf(false) }
 
     val candidates = remember(viewModel.groups, entry) {
         val list = viewModel.groups.toMutableList()
@@ -110,9 +112,15 @@ fun EditEntryScreen(viewModel: AppViewModel, entry: Entry) {
                 onUrlChange = { url = it },
                 notes = notes,
                 onNotesChange = { notes = it },
+                iconId = iconId,
+                onIconChange = {
+                    iconId = it
+                    iconChanged = true
+                },
                 groups = candidates,
                 selectedGroup = targetGroup,
-                onSelectGroup = { targetGroup = it }
+                onSelectGroup = { targetGroup = it },
+                previewEntry = if (iconChanged) null else entry
             )
             Spacer(Modifier.height(24.dp))
         }
@@ -135,7 +143,8 @@ fun EditEntryScreen(viewModel: AppViewModel, entry: Entry) {
                         username = username,
                         password = password.toCharArray(),
                         url = url,
-                        notes = notes
+                        notes = notes,
+                        iconId = if (iconChanged) iconId else null
                     )
                 }
             )

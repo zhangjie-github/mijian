@@ -7,6 +7,8 @@ import com.kunzisoft.keepass.database.element.Entry
 import com.kunzisoft.keepass.database.element.Group
 import com.kunzisoft.keepass.database.element.MasterCredential
 import com.kunzisoft.keepass.database.element.entry.EntryKDBX
+import com.kunzisoft.keepass.database.element.icon.IconImage
+import com.kunzisoft.keepass.database.element.icon.IconImageStandard
 import java.io.File
 import java.io.FileInputStream
 
@@ -83,7 +85,8 @@ object VaultRepository {
         username: String,
         password: CharArray,
         url: String,
-        notes: String
+        notes: String,
+        iconId: Int = IconImageStandard.KEY_ID
     ): Entry {
         val entry = Entry(EntryKDBX())
         entry.title = title.trim()
@@ -91,6 +94,7 @@ object VaultRepository {
         entry.password = password.copyOf()
         entry.url = url.trim()
         entry.notes = notes.trim()
+        entry.icon = IconImage(IconImageStandard(iconId))
         group.addChildEntry(entry)
         entry.parent = group
         entry.touch(modified = true, touchParents = true)
@@ -108,13 +112,17 @@ object VaultRepository {
         username: String,
         password: CharArray,
         url: String,
-        notes: String
+        notes: String,
+        iconId: Int? = null
     ) {
         entry.title = title.trim()
         entry.username = username.trim()
         entry.password = password.copyOf()
         entry.url = url.trim()
         entry.notes = notes.trim()
+        if (iconId != null) {
+            entry.icon = IconImage(IconImageStandard(iconId))
+        }
 
         val currentParent = entry.parent
         if (group != null && currentParent?.nodeId != group.nodeId) {

@@ -270,7 +270,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         username: String,
         password: CharArray,
         url: String,
-        notes: String
+        notes: String,
+        iconId: Int
     ) {
         if (saving) return
         if (title.isBlank()) {
@@ -290,7 +291,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                         username = username,
                         password = password,
                         url = url,
-                        notes = notes
+                        notes = notes,
+                        iconId = iconId
                     )
                     try {
                         VaultRepository.save(getApplication())
@@ -339,7 +341,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         username: String,
         password: CharArray,
         url: String,
-        notes: String
+        notes: String,
+        iconId: Int?
     ) {
         if (saving) return
         if (title.isBlank()) {
@@ -356,6 +359,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     val oldUrl = entry.url
                     val oldNotes = entry.notes
                     val oldParent = entry.parent
+                    val oldIcon = entry.icon
                     try {
                         VaultRepository.updateEntry(
                             entry = entry,
@@ -364,7 +368,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                             username = username,
                             password = password,
                             url = url,
-                            notes = notes
+                            notes = notes,
+                            iconId = iconId
                         )
                         VaultRepository.save(getApplication())
                     } catch (error: Exception) {
@@ -375,8 +380,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                             username = oldUsername,
                             password = oldPassword,
                             url = oldUrl,
-                            notes = oldNotes
+                            notes = oldNotes,
+                            iconId = null
                         )
+                        entry.icon = oldIcon
                         oldPassword.fill('\u0000')
                         throw error
                     }

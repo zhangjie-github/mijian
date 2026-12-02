@@ -33,6 +33,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.unit.dp
 import com.kunzisoft.keepass.database.element.Group
+import com.kunzisoft.keepass.database.element.icon.IconImageStandard
 import com.mijian.keepass.AppViewModel
 import com.mijian.keepass.ui.components.EntryForm
 import com.mijian.keepass.ui.components.GradientButton
@@ -49,6 +50,7 @@ fun AddEntryScreen(viewModel: AppViewModel, group: Group?) {
     var password by remember { mutableStateOf("") }
     var url by remember { mutableStateOf("") }
     var notes by remember { mutableStateOf("") }
+    var iconId by remember { mutableStateOf(IconImageStandard.KEY_ID) }
 
     val candidates = remember(viewModel.groups, group) {
         val list = viewModel.groups.toMutableList()
@@ -109,6 +111,8 @@ fun AddEntryScreen(viewModel: AppViewModel, group: Group?) {
                 onUrlChange = { url = it },
                 notes = notes,
                 onNotesChange = { notes = it },
+                iconId = iconId,
+                onIconChange = { iconId = it },
                 groups = candidates,
                 selectedGroup = targetGroup,
                 onSelectGroup = { targetGroup = it }
@@ -134,7 +138,8 @@ fun AddEntryScreen(viewModel: AppViewModel, group: Group?) {
                         username = username,
                         password = password.toCharArray(),
                         url = url,
-                        notes = notes
+                        notes = notes,
+                        iconId = iconId
                     )
                 }
             )
