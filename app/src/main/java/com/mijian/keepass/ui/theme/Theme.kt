@@ -1,11 +1,13 @@
 package com.mijian.keepass.ui.theme
 
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
@@ -91,9 +93,15 @@ fun MijianTheme(
 ) {
     MaterialTheme(
         colorScheme = if (darkTheme) DarkColors else LightColors,
-        typography = MijianTypography,
-        content = content
-    )
+        typography = MijianTypography
+    ) {
+        // MaterialTheme 本身不会设置默认内容色，未显式指定颜色的文字/图标
+        // 会退回 LocalContentColor 的默认黑色，导致夜间模式黑字不可读。
+        CompositionLocalProvider(
+            LocalContentColor provides MaterialTheme.colorScheme.onBackground,
+            content = content
+        )
+    }
 }
 
 @Composable
