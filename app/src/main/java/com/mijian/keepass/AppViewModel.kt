@@ -6,10 +6,15 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.DefaultLifecycleObserver
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.ProcessLifecycleOwner
 import androidx.lifecycle.viewModelScope
 import com.kunzisoft.keepass.database.element.Entry
 import com.kunzisoft.keepass.database.element.Field
 import com.kunzisoft.keepass.database.element.Group
+import com.mijian.keepass.core.vault.DatabaseRef
+import com.mijian.keepass.core.vault.VaultState
 import com.mijian.keepass.data.DatabaseRecord
 import com.mijian.keepass.data.DatabaseStore
 import com.mijian.keepass.data.ExtraFields
@@ -21,6 +26,7 @@ import com.mijian.keepass.core.io.AtomicFileWriter
 import com.mijian.keepass.core.vault.EntryDraft
 import com.mijian.keepass.core.vault.FieldDraft
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -100,9 +106,34 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     private var inBackground = false
 
+    /**
+     * 进程级前后台观察：应用内 Activity 切换不会误锁共享会话，
+     * 整个进程进入后台时才清空界面并交由 Application 锁定数据库。
+     */
+    private val processLifecycleObserver = object : DefaultLifecycleObserver {
+        override fun onStart(owner: LifecycleOwner) {
+            inBackground = false
+        }
+
+        override fun onStop(owner: LifecycleOwner) {
+            inBackground = true
+            val record = unlockedRecord ?: return
+            lockEpoch++
+            clearLockedUi(goHome = false)
+            screen = Screen.Unlock(record)
+        }
+    }
+
     init {
+        observeSharedSession()
+        ProcessLifecycleOwner.get().lifecycle.addObserver(processLifecycleObserver)
         refreshDatabases()
         openLastDatabase()
+    }
+
+    override fun onCleared() {
+        ProcessLifecycleOwner.get().lifecycle.removeObserver(processLifecycleObserver)
+        super.onCleared()
     }
 
     /**
@@ -230,20 +261,45 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         if (goHome) screen = Screen.Home
     }
 
-    fun onAppForeground() {
-        inBackground = false
+    private fun observeSharedSession() {
+        viewModelScope.launch {
+            val stateFlow = VaultRepository.state ?: return@launch
+            stateFlow.collect { state ->
+                when (state) {
+                    is VaultState.Unlocked -> syncSharedUnlock(state.ref)
+                    VaultState.Locked -> syncSharedLock()
+                    else -> Unit
+                }
+            }
+        }
     }
 
     /**
-     * 应用进入后台时立即锁定，返回前台后停留在该数据库的解锁页。
+     * 自动填充等其他入口会直接解锁共享会话，这里把主界面同步到同一会话。
      */
-    fun lockForBackground() {
-        inBackground = true
-        lockEpoch++
+    private suspend fun syncSharedUnlock(ref: DatabaseRef) {
+        if (inBackground) return
+        if (unlockedRecord?.id == ref.id) return
+        val record = databaseStore.list().firstOrNull { it.id == ref.id } ?: return
+        val (allEntries, topGroups) = withContext(Dispatchers.IO) {
+            VaultRepository.allEntries() to VaultRepository.topGroups()
+        }
+        if (inBackground) return
+        unlockedRecord = record
+        entries = sortEntries(allEntries)
+        groups = topGroups
+        selectedGroup = null
+        searchQuery = ""
+        if (screen is Screen.Unlock) {
+            screen = Screen.Vault
+        }
+        refreshDatabases()
+    }
+
+    private fun syncSharedLock() {
         val record = unlockedRecord ?: return
         clearLockedUi(goHome = false)
         screen = Screen.Unlock(record)
-        viewModelScope.launch { VaultRepository.lock() }
     }
 
     fun selectGroup(group: Group?) {

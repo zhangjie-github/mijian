@@ -150,6 +150,8 @@ P1 实际修复内容：
   - `MijianApplication` 启动时初始化 `VaultRepository`。
   - `VaultRepository` 成为薄门面，解锁、保存、锁定委托给 `VaultRepositoryImpl`。
   - `AppViewModel` 与自动填充共用同一会话状态。
+  - `AppViewModel` 订阅共享 `VaultState`：自动填充等其他入口解锁后主界面自动同步会话，会话被锁定时回到对应数据库的解锁页。
+  - 后台锁定改为 `ProcessLifecycleOwner` 进程级观察：应用内 Activity 切换不再误锁共享会话，整个进程进入后台时仍清空界面并由 `MijianApplication` 锁定数据库。
   - 锁定时执行 `Database.clearAndClose` 和 `MasterCredential.clear`。
 - 模拟器端到端验证：解锁 1.5 MB Argon2d 数据库、修改并保存（生成 `.bak`）、pykeepass 完整读出修改后的标题和 1.5 MB 附件，锁定后返回首页。
 - 新增不可变 UI 模型：`GroupItem`、`EntryItem`、`VaultSnapshot`、`EntryDraft`、`FieldDraft`。
@@ -164,6 +166,7 @@ P1 实际修复内容：
   - `AppViewModel` 的新建、更新、删除全部改走共享用例，移除手写回滚代码。
 - `:core` 单元测试扩展到 17 个，新增快照、创建/更新/删除的保存失败回滚、锁定后拒绝访问等覆盖。
 - 模拟器端到端验证：更新条目、新建 `CORE-CREATE-TEST`、删除该条目均写回 1.5 MB 测试库；pykeepass 读出条目数 18 → 19 → 18，1.5 MB 附件保持完整，`.bak` 正常生成。
+- 模拟器验证状态驱动：解锁测试库后按 Home 再返回，界面回到该库解锁页，确认进程级后台锁定与共享 `VaultState` 同步生效。
 
 后续工作：
 

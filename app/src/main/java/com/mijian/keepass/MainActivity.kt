@@ -30,15 +30,7 @@ class MainActivity : FragmentActivity() {
 
     override fun onStart() {
         super.onStart()
-        viewModel.onAppForeground()
         viewModel.refreshAfterExternalChange()
-    }
-
-    override fun onStop() {
-        super.onStop()
-        if (!isChangingConfigurations) {
-            viewModel.lockForBackground()
-        }
     }
 
     private fun openAutofillSettings() {
