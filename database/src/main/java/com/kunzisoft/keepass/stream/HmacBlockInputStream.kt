@@ -28,7 +28,18 @@ import java.io.IOException
 import java.io.InputStream
 import javax.crypto.Mac
 
-class HmacBlockInputStream(private val baseStream: InputStream, private val verify: Boolean, private val key: ByteArray) : InputStream() {
+/**
+ * KDBX4 HMAC block input stream.
+ *
+ * Each block is verified over its ciphertext and then returned as part of the
+ * continuous ciphertext stream. Decryption is performed by an outer cipher stream,
+ * matching KeePass/KeePassXC.
+ */
+class HmacBlockInputStream(
+    private val baseStream: InputStream,
+    private val verify: Boolean,
+    private val key: ByteArray
+) : InputStream() {
 
     private var buffer: ByteArray = ByteArray(0)
     private var bufferPos = 0
@@ -97,7 +108,10 @@ class HmacBlockInputStream(private val baseStream: InputStream, private val veri
         val blockSize = bytes4ToUInt(pbBlockSize)
         bufferPos = 0
 
-        buffer = baseStream.readBytesLength(blockSize.toInt())
+        val blockData = baseStream.readBytesLength(blockSize.toInt())
+        if (blockData.size != blockSize.toInt()) {
+            throw IOException("File corrupted")
+        }
 
         if (verify) {
             val pbBlockIndex = uLongTo8Bytes(blockIndex)
@@ -107,8 +121,8 @@ class HmacBlockInputStream(private val baseStream: InputStream, private val veri
             hmac.update(pbBlockIndex)
             hmac.update(pbBlockSize)
 
-            if (buffer.isNotEmpty()) {
-                hmac.update(buffer)
+            if (blockData.isNotEmpty()) {
+                hmac.update(blockData)
             }
 
             val cmpHmac: ByteArray = hmac.doFinal()
@@ -117,16 +131,17 @@ class HmacBlockInputStream(private val baseStream: InputStream, private val veri
             if (!cmpHmac.contentEquals(storedHmac)) {
                 throw IOException("Invalid Hmac")
             }
-
         }
 
         blockIndex++
 
         if (blockSize == 0u) {
             endOfStream = true
+            buffer = ByteArray(0)
             return false
         }
 
+        buffer = blockData
         return true
     }
 

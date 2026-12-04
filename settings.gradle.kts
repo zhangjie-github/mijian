@@ -18,3 +18,6 @@ rootProject.name = "MijianKeepass"
 include(":app")
 include(":database")
 include(":crypto")
+include(":crypto-spike")
+include(":crypto-bc")
+include(":database-core")

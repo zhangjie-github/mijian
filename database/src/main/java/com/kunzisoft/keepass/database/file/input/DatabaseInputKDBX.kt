@@ -367,8 +367,14 @@ class DatabaseInputKDBX(database: DatabaseKDBX)
             KdbContext.Meta -> if (name.equals(DatabaseKDBXXML.ElemGenerator, ignoreCase = true)) {
                 readString(xpp) // Ignore
             } else if (name.equals(DatabaseKDBXXML.ElemHeaderHash, ignoreCase = true)) {
+                // KDBX4 stores the authoritative header hash after the header.
+                // The legacy <HeaderHash> meta element may be stale there, and
+                // KeePass/KeePassXC do not enforce it for KDBX4.
                 val encodedHash = readString(xpp)
-                if (encodedHash.isNotEmpty() && hashOfHeader != null) {
+                if (mDatabase.kdbxVersion < FILE_VERSION_40
+                    && encodedHash.isNotEmpty()
+                    && hashOfHeader != null
+                ) {
                     val hash = Base64.decode(encodedHash, BASE64_FLAG)
                     if (!Arrays.equals(hash, hashOfHeader)) {
                         throw DatabaseInputException()

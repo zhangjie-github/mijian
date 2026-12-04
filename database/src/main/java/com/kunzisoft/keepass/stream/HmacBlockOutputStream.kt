@@ -26,22 +26,38 @@ import java.io.IOException
 import java.io.OutputStream
 import javax.crypto.Mac
 
-class HmacBlockOutputStream(private val baseStream: OutputStream,
-                            private val key: ByteArray)
-    : OutputStream() {
+/**
+ * KDBX4 HMAC block stream.
+ *
+ * The incoming data is already encrypted by an outer cipher stream. This stream only
+ * splits the ciphertext into blocks, authenticates each block and writes:
+ *
+ * [32-byte HMAC][4-byte ciphertext size][ciphertext]
+ *
+ * A final zero-length block terminates the stream. This matches KeePass/KeePassXC,
+ * where the cipher stream is continuous across all blocks.
+ */
+class HmacBlockOutputStream(
+    private val baseStream: OutputStream,
+    private val key: ByteArray,
+    private val blockSize: Int = DEFAULT_BLOCK_SIZE
+) : OutputStream() {
 
-    private val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+    private val buffer = ByteArray(blockSize)
     private var bufferPos = 0
     private var blockIndex: ULong = 0u
 
+    init {
+        require(blockSize > 0) { "Block size must be positive" }
+    }
+
     @Throws(IOException::class)
     override fun close() {
-        if (bufferPos == 0) {
-            writeSafeBlock()
-        } else {
-            writeSafeBlock()
+        if (bufferPos > 0) {
             writeSafeBlock()
         }
+        // Always write the zero-length terminator block.
+        writeSafeBlock()
 
         baseStream.flush()
         baseStream.close()
@@ -77,8 +93,8 @@ class HmacBlockOutputStream(private val baseStream: OutputStream,
 
     @Throws(IOException::class)
     override fun write(oneByte: Int) {
-        val outByte = ByteArray(1)
-        write(outByte, 0, 1)
+        val single = byteArrayOf(oneByte.toByte())
+        write(single, 0, 1)
     }
 
     @Throws(IOException::class)
@@ -105,5 +121,9 @@ class HmacBlockOutputStream(private val baseStream: OutputStream,
 
         blockIndex++
         bufferPos = 0
+    }
+
+    companion object {
+        const val DEFAULT_BLOCK_SIZE: Int = 1024 * 1024
     }
 }

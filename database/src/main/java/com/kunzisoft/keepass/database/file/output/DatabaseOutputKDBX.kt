@@ -94,7 +94,12 @@ class DatabaseOutputKDBX(private val mDatabaseKDBX: DatabaseKDBX)
                 outputStream.write(hashOfHeader!!)
                 outputStream.write(headerHmac!!)
 
-                attachStreamEncryptor(header!!, HmacBlockOutputStream(outputStream, mDatabaseKDBX.hmacKey!!))
+                // KeePass/KeePassXC encrypt the whole payload with one continuous
+                // cipher stream, then split the ciphertext into HMAC blocks.
+                attachStreamEncryptor(
+                    header!!,
+                    HmacBlockOutputStream(outputStream, mDatabaseKDBX.hmacKey!!)
+                )
             }
 
             when(mDatabaseKDBX.compressionAlgorithm) {
