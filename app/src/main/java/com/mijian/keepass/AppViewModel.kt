@@ -17,6 +17,9 @@ import com.mijian.keepass.data.SyncConfigStore
 import com.mijian.keepass.data.VaultRepository
 import com.mijian.keepass.data.WebDavClient
 import com.mijian.keepass.data.WebDavConfig
+import com.mijian.keepass.core.io.AtomicFileWriter
+import com.mijian.keepass.core.vault.EntryDraft
+import com.mijian.keepass.core.vault.FieldDraft
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -152,7 +155,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun openDatabase(record: DatabaseRecord) {
         val session = VaultRepository.session
-        if (session != null && session.record.id == record.id) {
+        if (unlockedRecord != null && session != null && session.record.id == record.id) {
             unlockedRecord = session.record
             entries = sortEntries(VaultRepository.allEntries())
             groups = VaultRepository.topGroups()
@@ -175,7 +178,6 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             val result = withContext(Dispatchers.IO) {
                 runCatching {
                     VaultRepository.unlock(
-                        getApplication(),
                         record,
                         passwordChars,
                         keyFileData
@@ -186,40 +188,46 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
             unlocking = false
-            result.onSuccess { allEntries ->
-                databaseStore.touch(record)
-                if (inBackground) {
-                    // 解锁期间已切到后台，不要在后台保留已解锁的数据库
-                    VaultRepository.lock()
-                    entries = emptyList()
-                    groups = emptyList()
-                    selectedGroup = null
-                    searchQuery = ""
-                    screen = Screen.Unlock(record)
-                } else {
-                    unlockedRecord = record
-                    entries = sortEntries(allEntries)
-                    groups = VaultRepository.topGroups()
-                    selectedGroup = null
-                    searchQuery = ""
-                    screen = Screen.Vault
-                }
-                refreshDatabases()
-            }.onFailure {
-                unlockError = friendlyUnlockError(it)
+            val failure = result.exceptionOrNull()
+            if (failure != null) {
+                unlockError = friendlyUnlockError(failure)
+                return@launch
             }
+            val allEntries = result.getOrThrow()
+            databaseStore.touch(record)
+            if (inBackground) {
+                // 解锁期间已切到后台，不要在后台保留已解锁的数据库
+                VaultRepository.lock()
+                entries = emptyList()
+                groups = emptyList()
+                selectedGroup = null
+                searchQuery = ""
+                screen = Screen.Unlock(record)
+            } else {
+                unlockedRecord = record
+                entries = sortEntries(allEntries)
+                groups = VaultRepository.topGroups()
+                selectedGroup = null
+                searchQuery = ""
+                screen = Screen.Vault
+            }
+            refreshDatabases()
         }
     }
 
     fun lock(goHome: Boolean = true) {
-        VaultRepository.lock()
+        clearLockedUi(goHome)
+        viewModelScope.launch { VaultRepository.lock() }
+        showMessage("数据库已锁定")
+    }
+
+    private fun clearLockedUi(goHome: Boolean) {
         unlockedRecord = null
         entries = emptyList()
         groups = emptyList()
         selectedGroup = null
         searchQuery = ""
         if (goHome) screen = Screen.Home
-        showMessage("数据库已锁定")
     }
 
     fun onAppForeground() {
@@ -233,13 +241,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         inBackground = true
         lockEpoch++
         val record = unlockedRecord ?: return
-        VaultRepository.lock()
-        unlockedRecord = null
-        entries = emptyList()
-        groups = emptyList()
-        selectedGroup = null
-        searchQuery = ""
+        clearLockedUi(goHome = false)
         screen = Screen.Unlock(record)
+        viewModelScope.launch { VaultRepository.lock() }
     }
 
     fun selectGroup(group: Group?) {
@@ -254,7 +258,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
      * 打开新建条目表单。默认落在当前选中的分组，没有选中则交给根分组。
      */
     fun openAddEntry(group: Group? = selectedGroup) {
-        if (VaultRepository.session == null) {
+        if (unlockedRecord == null) {
             showMessage("请先解锁数据库")
             return
         }
@@ -288,25 +292,18 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             val result = withContext(Dispatchers.IO) {
                 runCatching {
-                    val targetGroup = group
-                        ?: VaultRepository.rootGroup()
-                        ?: throw IllegalStateException("数据库根分组不可用")
-                    val entry = VaultRepository.createEntry(
-                        group = targetGroup,
-                        title = title,
-                        username = username,
-                        password = password,
-                        url = url,
-                        notes = notes,
-                        iconId = iconId,
-                        extraFields = extraFields
+                    VaultRepository.createEntry(
+                        EntryDraft(
+                            groupId = group?.nodeIdKDBX?.id?.toString(),
+                            title = title,
+                            username = username,
+                            password = password,
+                            url = url,
+                            notes = notes,
+                            standardIconId = iconId,
+                            extraFields = extraFields.toDrafts()
+                        )
                     )
-                    try {
-                        VaultRepository.save(getApplication())
-                    } catch (error: Exception) {
-                        targetGroup.removeChildEntry(entry)
-                        throw error
-                    }
                     VaultRepository.allEntries()
                 }.also {
                     password.fill('\u0000')
@@ -330,7 +327,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun openEditEntry(entry: Entry) {
-        if (VaultRepository.session == null) {
+        if (unlockedRecord == null) {
             showMessage("请先解锁数据库")
             return
         }
@@ -365,43 +362,19 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             val result = withContext(Dispatchers.IO) {
                 runCatching {
-                    val oldTitle = entry.title
-                    val oldUsername = entry.username
-                    val oldPassword = entry.password.copyOf()
-                    val oldUrl = entry.url
-                    val oldNotes = entry.notes
-                    val oldParent = entry.parent
-                    val oldIcon = entry.icon
-                    val oldExtraFields = ExtraFields.editable(entry).map { Field(it) }
-                    try {
-                        VaultRepository.updateEntry(
-                            entry = entry,
-                            group = group,
+                    VaultRepository.updateEntry(
+                        entryId = entry.nodeId.id.toString(),
+                        draft = EntryDraft(
+                            groupId = group?.nodeIdKDBX?.id?.toString(),
                             title = title,
                             username = username,
                             password = password,
                             url = url,
                             notes = notes,
-                            iconId = iconId,
-                            extraFields = extraFields
+                            standardIconId = iconId,
+                            extraFields = extraFields.toDrafts()
                         )
-                        VaultRepository.save(getApplication())
-                    } catch (error: Exception) {
-                        VaultRepository.updateEntry(
-                            entry = entry,
-                            group = oldParent,
-                            title = oldTitle,
-                            username = oldUsername,
-                            password = oldPassword,
-                            url = oldUrl,
-                            notes = oldNotes,
-                            iconId = null,
-                            extraFields = oldExtraFields
-                        )
-                        entry.icon = oldIcon
-                        oldPassword.fill('\u0000')
-                        throw error
-                    }
+                    )
                     VaultRepository.allEntries()
                 }.also {
                     password.fill('\u0000')
@@ -433,17 +406,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             val result = withContext(Dispatchers.IO) {
                 runCatching {
-                    val parent = entry.parent
-                    VaultRepository.deleteEntry(entry)
-                    try {
-                        VaultRepository.save(getApplication())
-                    } catch (error: Exception) {
-                        if (parent != null) {
-                            parent.addChildEntry(entry)
-                            entry.parent = parent
-                        }
-                        throw error
-                    }
+                    VaultRepository.deleteEntry(entry.nodeId.id.toString())
                     VaultRepository.allEntries()
                 }
             }
@@ -475,7 +438,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 Screen.Home
             }
             is Screen.Settings -> {
-                if (VaultRepository.session != null) Screen.Vault else Screen.Home
+                if (unlockedRecord != null) Screen.Vault else Screen.Home
             }
             is Screen.WebDavOpen -> Screen.Home
             is Screen.Home -> Screen.Home
@@ -484,7 +447,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun selectTab(index: Int) {
         screen = when (index) {
-            0 -> if (VaultRepository.session != null) Screen.Vault else Screen.Home
+            0 -> if (unlockedRecord != null) Screen.Vault else Screen.Home
             else -> Screen.Settings
         }
     }
@@ -512,8 +475,15 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         return source.sortedWith { a, b -> collator.compare(a.title, b.title) }
     }
 
-    private fun validateExtraFields(fields: List<Field>): String? {
-        if (fields.any { it.name.isBlank() && it.protectedValue.length() > 0 }) {
+    private fun List<Field>.toDrafts(): List<FieldDraft> = map {
+        FieldDraft(
+            name = it.name,
+            value = it.protectedValue.toString(),
+            protected = it.protectedValue.isProtected
+        )
+    }
+
+    private fun validateExtraFields(fields: List<Field>): String? {        if (fields.any { it.name.isBlank() && it.protectedValue.length() > 0 }) {
             return "请填写自定义字段名称"
         }
         if (fields.any {
@@ -588,7 +558,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private fun downloadWebDavDatabase(config: WebDavConfig): DatabaseRecord {
+    private suspend fun downloadWebDavDatabase(config: WebDavConfig): DatabaseRecord {
         if (config.remotePath.isBlank()) {
             throw IOException("请选择要打开的数据库文件")
         }
@@ -607,9 +577,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             if (VaultRepository.session?.record?.id == target.name) {
                 VaultRepository.lock()
             }
-            if (!temp.renameTo(target)) {
-                temp.copyTo(target, overwrite = true)
-                temp.delete()
+            AtomicFileWriter.write(target.toPath()) { output ->
+                temp.inputStream().use { it.copyTo(output) }
             }
             databaseStore.setRemoteMapping(remoteUrl, target.name)
             val record = DatabaseRecord(
@@ -671,7 +640,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private fun performSync(record: DatabaseRecord, config: WebDavConfig, mode: SyncMode): String {
+    private suspend fun performSync(record: DatabaseRecord, config: WebDavConfig, mode: SyncMode): String {
         val localFile = record.file
         if (!localFile.exists()) throw IOException("本地数据库文件不存在")
 
@@ -706,7 +675,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private fun downloadAndReplace(
+    private suspend fun downloadAndReplace(
         record: DatabaseRecord,
         config: WebDavConfig,
         remoteModified: Long? = null
@@ -722,9 +691,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             if (wasUnlocked) {
                 VaultRepository.lock()
             }
-            if (!temp.renameTo(localFile)) {
-                temp.copyTo(localFile, overwrite = true)
-                temp.delete()
+            AtomicFileWriter.write(localFile.toPath()) { output ->
+                temp.inputStream().use { it.copyTo(output) }
             }
             localFile.setLastModified(remoteModified ?: System.currentTimeMillis())
             if (VaultRepository.session?.record?.id == record.id) {

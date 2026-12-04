@@ -143,7 +143,7 @@ class AutofillPickerActivity : FragmentActivity() {
             val passwordChars = password.toCharArray()
             val result = withContext(Dispatchers.IO) {
                 runCatching {
-                    VaultRepository.unlock(this@AutofillPickerActivity, record, passwordChars, keyFileData)
+                    VaultRepository.unlock(record, passwordChars, keyFileData)
                 }.also {
                     passwordChars.fill('\u0000')
                 }

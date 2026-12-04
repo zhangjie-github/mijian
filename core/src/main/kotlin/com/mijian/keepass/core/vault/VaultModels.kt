@@ -1,0 +1,85 @@
+package com.mijian.keepass.core.vault
+
+/**
+ * Identifies a KDBX database independently of the platform that stores it.
+ */
+data class DatabaseRef(
+    val id: String,
+    val name: String,
+    val filePath: String
+)
+
+/**
+ * Holds the unlock material and wipes it when the operation finishes.
+ */
+class UnlockCredential(
+    password: CharArray? = null,
+    keyFileData: ByteArray? = null
+) : AutoCloseable {
+
+    private var passwordChars: CharArray? = password?.copyOf()
+    private var keyFileBytes: ByteArray? = keyFileData?.copyOf()
+
+    val password: CharArray?
+        get() = passwordChars
+
+    val keyFileData: ByteArray?
+        get() = keyFileBytes
+
+    override fun close() {
+        passwordChars?.fill('\u0000')
+        keyFileBytes?.fill(0)
+        passwordChars = null
+        keyFileBytes = null
+    }
+}
+
+data class SaveOptions(
+    val preserveVersion: Boolean = true,
+    val createBackup: Boolean = true,
+    val allowUnsupportedDataLoss: Boolean = false
+)
+
+/**
+ * Represents one successfully opened database.
+ *
+ * Platform engines may implement this interface with additional handles
+ * (database object, credential, file descriptor, ...).
+ */
+interface VaultSession {
+    val ref: DatabaseRef
+}
+
+sealed interface VaultState {
+    data object Locked : VaultState
+    data class Unlocking(val ref: DatabaseRef) : VaultState
+    data class Unlocked(val ref: DatabaseRef, val generation: Long) : VaultState
+    data class Error(val message: String) : VaultState
+}
+
+/**
+ * Platform-specific backend used by [VaultRepository].
+ */
+interface VaultEngine {
+    suspend fun unlock(ref: DatabaseRef, credential: UnlockCredential): VaultSession
+
+    fun snapshot(session: VaultSession): VaultSnapshot
+
+    fun createEntry(session: VaultSession, draft: EntryDraft): EntryMutation
+
+    fun updateEntry(session: VaultSession, entryId: String, draft: EntryDraft): EntryMutation
+
+    fun deleteEntry(session: VaultSession, entryId: String): EntryMutation
+
+    /**
+     * @param beforeCommit Checked immediately before the new file replaces the old
+     * one. Returning false must abort the commit and leave the original file intact.
+     */
+    suspend fun save(
+        session: VaultSession,
+        options: SaveOptions,
+        beforeCommit: () -> Boolean
+    )
+
+    suspend fun lock(session: VaultSession)
+}

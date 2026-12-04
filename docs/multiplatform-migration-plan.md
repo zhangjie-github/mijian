@@ -5,7 +5,8 @@
 - 当前状态：
   - P0：已完成
   - P1：已完成
-  - P2～P6：未开始
+  - P2：进行中
+  - P3～P6：未开始
 - 改造原则：不重写 KDBX 编解码器；先共享 Kotlin/JVM 核心，再实现 Windows MVP，最后逐步统一 UI。
 
 ---
@@ -129,6 +130,46 @@ P1 实际修复内容：
 - AES/Twofish/ChaCha20 各生成 1.5 MB 未压缩多块数据库，完整 payload 往返成功。
 - 增加“Meta HeaderHash 过时”回归用例。
 - Android App 成功打开 pykeepass 生成的 1.5 MB 附件数据库，修改并保存后，pykeepass 能完整读出标题和 1.5 MB 附件。
+
+### 2.4 P2：进行中
+
+已完成：
+
+- 新增 `:core` Kotlin/JVM 模块，作为后续共享业务层的基础。
+- 实现 `AtomicFileWriter`：同目录 `.tmp`、flush/fsync、`.bak` 备份、优先 `ATOMIC_MOVE + REPLACE_EXISTING`，替换失败时恢复备份。
+- Android `VaultRepository.save` 已切换到 `AtomicFileWriter`，不再使用手写 `.saving` 临时文件逻辑。
+- 新增共享会话层：
+  - `VaultRepository` 接口、`VaultState`、`UnlockCredential`、`SaveOptions`、`VaultEngine`、`VaultRepositoryImpl`。
+  - `StateFlow` 状态：`Locked / Unlocking / Unlocked / Error`。
+  - `Mutex` 串行化解锁、保存与锁定。
+  - 每次解锁/锁定递增 generation；保存提交前校验会话代次，旧会话不能覆盖新文件。
+  - `UnlockCredential` 在解锁结束后清零密码与密钥文件数据。
+- 新增 `:core` 单元测试，覆盖状态迁移、凭据清零、保存选项、锁定后拒绝保存、generation 递增和提交前取消。
+- WebDAV 下载替换已改用 `AtomicFileWriter`。
+- Android 已接入共享会话层：
+  - `MijianApplication` 启动时初始化 `VaultRepository`。
+  - `VaultRepository` 成为薄门面，解锁、保存、锁定委托给 `VaultRepositoryImpl`。
+  - `AppViewModel` 与自动填充共用同一会话状态。
+  - 锁定时执行 `Database.clearAndClose` 和 `MasterCredential.clear`。
+- 模拟器端到端验证：解锁 1.5 MB Argon2d 数据库、修改并保存（生成 `.bak`）、pykeepass 完整读出修改后的标题和 1.5 MB 附件，锁定后返回首页。
+- 新增不可变 UI 模型：`GroupItem`、`EntryItem`、`VaultSnapshot`、`EntryDraft`、`FieldDraft`。
+  - `VaultSnapshot` 提供分组子树、分组条目查询，UI 不再依赖平台可变对象。
+  - `EntryDraft` 持有可清零的密码缓冲并实现 `AutoCloseable`；`standardIconId == null` 在更新时表示保持原图标，`groupId == null` 在更新时表示不移动分组。
+- 条目用例上移到 `:core`：
+  - `VaultEngine` 增加 `snapshot / createEntry / updateEntry / deleteEntry`。
+  - `VaultRepository` 暴露对应 suspend API，`VaultRepositoryImpl` 在 `Mutex` 内执行“修改内存 → 保存 → 提交/回滚”。
+  - 仅当保存成功才 `commit`；失败调用 `rollback` 恢复标题、密码、图标、分组和自定义字段，并在 `finally` 清零 `EntryDraft`。
+- Android 接入：
+  - `AndroidVaultEngine` 完成平台 `Entry/Group ↔ EntryItem/GroupItem` 映射及增删改实现。
+  - `AppViewModel` 的新建、更新、删除全部改走共享用例，移除手写回滚代码。
+- `:core` 单元测试扩展到 17 个，新增快照、创建/更新/删除的保存失败回滚、锁定后拒绝访问等覆盖。
+- 模拟器端到端验证：更新条目、新建 `CORE-CREATE-TEST`、删除该条目均写回 1.5 MB 测试库；pykeepass 读出条目数 18 → 19 → 18，1.5 MB 附件保持完整，`.bak` 正常生成。
+
+后续工作：
+
+- `VaultScreen`、搜索与自动填充 UI 迁移到 `EntryItem` / `GroupItem` 只读模型（当前 UI 仍使用平台 `Entry` / `Group`）。
+- 抽取分组用例（创建、重命名、移动、删除）。
+- 新增 `:platform-android`，让 `AppViewModel` 变薄。
 
 ---
 
@@ -682,8 +723,8 @@ desktop-app/build/compose/binaries/main/
 
 ## 17. 当前优先事项
 
-1. 完成 `database-core` 去 Android 化，确保 `android.*` import 为 0。
-2. 修复 KDBX4 块格式与标准 fixture 不一致的问题。
-3. 使用真实 `Database` API 对 9 个 fixture 做打开、保存、重新打开测试。
-4. 保持 Android 原模块和 Debug 构建可用。
-5. P1 通过后，再进入 P2 共享业务 core 抽取。
+1. 继续 P2：把 `VaultScreen`、搜索与自动填充 UI 迁移到不可变 `EntryItem` / `GroupItem`。
+2. 抽取分组用例（创建、重命名、移动、删除）。
+3. 新增 `:platform-android`，让 `AppViewModel` 变薄。
+4. 保持 P1 fixture/多块回归测试与 Android Debug 构建常绿。
+5. P2 通过后，进入 P3 Windows MVP。
