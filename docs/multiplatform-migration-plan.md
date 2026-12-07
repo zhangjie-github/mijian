@@ -193,12 +193,17 @@ P1 实际修复内容：
 - 新增 `:platform-desktop`：`DesktopPaths`（`%LOCALAPPDATA%\MijianKeepass` 下的缓存与最近文件）、`JFileChooser` 选库。
 - 新增 `:desktop-app`：Compose Desktop 最小界面（打开数据库、主密码解锁、分组与条目浏览、详情按需显示密码、锁定），支持命令行传入 `.kdbx` 路径。
 - `:vault-kdbx` 增加 4 项集成测试：解锁 fixture、按需读密码、保存回写并可重开、错误密码不改动文件。
+- 桌面端支持从 WebDAV 打开：
+  - `:core` 抽出平台无关的 `WebDavClient`（`kxml2` 的 `XmlPullParserFactory` 替代 `android.util.Xml`，去掉唯一 Android 依赖），Android 与桌面共用同一份实现。
+  - 桌面端可配置服务器地址与账号、浏览远端目录、下载 `.kdbx` 后直接进入解锁。
+  - WebDAV 密码暂不落盘（`WebDavSettingsStore` 只保存地址、路径与账号），待 DPAPI 存储落地后再持久化。
 
 验证结果：
 
-- `:core` 17 项、`:vault-kdbx` 4 项、`:database-core` 3 项全部通过；`:app:assembleDebug` 通过。
+- `:core` 21 项（含 4 项 WebDAV：列目录、过滤非 kdbx、下载、目录不存在）、`:vault-kdbx` 4 项、`:database-core` 3 项全部通过；`:app:assembleDebug` 与 `:desktop-app:compileKotlin` 通过。
 - 桌面应用在 Windows 上成功启动并渲染界面。
-- 桌面端 GUI 的解锁交互未做自动化验证：应用窗口被宿主 IDE 遮挡，自动切换焦点会干扰其他应用，故停在渲染验证。
+- 用本地极简 WebDAV 服务（PROPFIND 207 / GET 200）确认协议链路可用。
+- 桌面端 GUI 的解锁与 WebDAV 点击交互未做自动化验证：应用窗口被宿主 IDE 遮挡，自动切换焦点会干扰其他应用，故停在渲染与协议层验证。
 
 后续工作：
 

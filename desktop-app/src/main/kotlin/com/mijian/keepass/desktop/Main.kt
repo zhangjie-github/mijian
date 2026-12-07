@@ -57,6 +57,7 @@ import java.io.File
 
 private sealed interface Screen {
     data object Empty : Screen
+    data object WebDav : Screen
     data class Unlock(val file: File) : Screen
     data class Unlocked(val snapshot: VaultSnapshot) : Screen
 }
@@ -95,7 +96,13 @@ fun main(args: Array<String>) = application {
                     Screen.Empty -> EmptyScreen(
                         lastOpened = recents.lastOpened(),
                         onOpen = { pickKdbxFile()?.let(::open) },
-                        onOpenLast = { recents.lastOpened()?.let(::open) }
+                        onOpenLast = { recents.lastOpened()?.let(::open) },
+                        onOpenWebDav = { screen = Screen.WebDav }
+                    )
+
+                    Screen.WebDav -> WebDavScreen(
+                        onBack = { screen = Screen.Empty },
+                        onOpenFile = ::open
                     )
 
                     is Screen.Unlock -> UnlockScreen(
@@ -153,7 +160,8 @@ fun main(args: Array<String>) = application {
 private fun EmptyScreen(
     lastOpened: File?,
     onOpen: () -> Unit,
-    onOpenLast: () -> Unit
+    onOpenLast: () -> Unit,
+    onOpenWebDav: () -> Unit
 ) {
     Column(
         modifier = Modifier.fillMaxSize(),
@@ -165,8 +173,9 @@ private fun EmptyScreen(
         Text("KeePass KDBX 密码管理器", style = MaterialTheme.typography.bodyMedium)
         Spacer(Modifier.height(28.dp))
         Button(onClick = onOpen) { Text("打开 KDBX 数据库") }
+        Spacer(Modifier.height(10.dp))
+        TextButton(onClick = onOpenWebDav) { Text("从 WebDAV 打开") }
         if (lastOpened != null) {
-            Spacer(Modifier.height(10.dp))
             TextButton(onClick = onOpenLast) { Text("继续打开 ${lastOpened.name}") }
         }
     }
