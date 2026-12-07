@@ -181,6 +181,31 @@ P1 实际修复内容：
 - 抽取分组用例（创建、重命名、移动、删除）。
 - 新增 `:platform-android`，让 `AppViewModel` 变薄。
 
+### 2.5 P3：已开始（桌面骨架）
+
+已完成：
+
+- 新增 `:vault-kdbx`：平台无关的 `KdbxVaultEngine`，用 `:database-core` + `:crypto-bc` 实现 `VaultEngine` 全部能力（unlock / snapshot / createEntry / updateEntry / deleteEntry / save / lock / readPassword）。
+  - `:app` 删除原 `AndroidVaultEngine` 约 270 行映射与变更逻辑，改为复用同一引擎，只保留缓存目录注入。Android 与桌面不会再各写一份 KDBX 适配代码。
+- `:core` 的 `VaultEngine` / `VaultRepository` 增加 `readPassword(entryId): CharArray?`：
+  - `EntryItem` 故意不含密码，桌面端无法从快照取得密码。新增按需读取接口，调用方负责清零返回的 `CharArray`。
+  - 这是写第二个平台实现时才暴露的抽象缺口。
+- 新增 `:platform-desktop`：`DesktopPaths`（`%LOCALAPPDATA%\MijianKeepass` 下的缓存与最近文件）、`JFileChooser` 选库。
+- 新增 `:desktop-app`：Compose Desktop 最小界面（打开数据库、主密码解锁、分组与条目浏览、详情按需显示密码、锁定），支持命令行传入 `.kdbx` 路径。
+- `:vault-kdbx` 增加 4 项集成测试：解锁 fixture、按需读密码、保存回写并可重开、错误密码不改动文件。
+
+验证结果：
+
+- `:core` 17 项、`:vault-kdbx` 4 项、`:database-core` 3 项全部通过；`:app:assembleDebug` 通过。
+- 桌面应用在 Windows 上成功启动并渲染界面。
+- 桌面端 GUI 的解锁交互未做自动化验证：应用窗口被宿主 IDE 遮挡，自动切换焦点会干扰其他应用，故停在渲染验证。
+
+后续工作：
+
+- 桌面端增删改 UI（引擎已支持，只缺表单）。
+- 桌面端剪贴板清理、空闲锁定、DPAPI 保存 WebDAV 密码。
+- `:crypto-api` 尚未抽出，`database-core` 仍直接依赖 `:crypto-bc`。
+
 ---
 
 ## 3. 总体架构
@@ -245,6 +270,8 @@ Windows JVM ─┘
 :crypto-bc
   └── :crypto-api
 ```
+
+> 实际实现补充：新增 `:vault-kdbx` 承载 `VaultEngine` 的 KDBX 实现，`:app` 与 `:desktop-app` 共同依赖它，避免两端各写一份适配层；`:crypto-api`、`:platform-android` 尚未抽出。
 
 关键约束：
 
