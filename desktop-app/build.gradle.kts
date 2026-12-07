@@ -34,6 +34,16 @@ compose.desktop {
             targetFormats(TargetFormat.Msi)
             packageName = "MijianKeepass"
             packageVersion = "1.0.0"
+            description = "KeePass KDBX password manager"
+            vendor = "Mijian"
+
+            windows {
+                iconFile.set(project.file("icons/app.ico"))
+                menuGroup = "Mijian"
+                shortcut = true
+                dirChooser = true
+                upgradeUuid = "6f1f4c62-5c2b-4f9a-9f4e-2b0d6c0e7a11"
+            }
         }
     }
 }

@@ -255,6 +255,17 @@ P1 实际修复内容：
 MSI 尚未做真实安装验证（Windows Installer 服务在当前环境不可访问），
 建议在普通桌面会话里双击装一次再对外分发。
 
+图标：`desktop-app/icons/app.ico`（6 个尺寸 256/128/64/48/32/16，由 `app-1024.png` 缩放生成），
+经 `nativeDistributions.windows.iconFile` 配置。已确认嵌入 `MijianKeepass.exe`
+（可执行文件里能找到 6 个 PNG 资源段）。
+
+排错：「Failed to launch JVM」只在两种情况下出现——
+1. 单独把 exe 拷走运行，旁边缺 `app/` 或 `runtime/`；
+2. 从缺文件的副本运行（例如解压不完整）。
+
+注意 `runtime/bin` 下**没有** `java.exe`，因为 Compose 用 `--strip-native-commands`
+让 jlink 省掉 launcher，JVM 由 exe 通过 `bin/server/jvm.dll` 直接加载，这是正常的。
+
 ---
 
 ## 3. 总体架构
