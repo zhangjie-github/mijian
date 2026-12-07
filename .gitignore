@@ -21,3 +21,6 @@ captures/
 
 # Local workspace data
 .workbuddy/
+
+# Local verification screenshots and scratch databases
+.screenshots/
