@@ -17,8 +17,11 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -297,6 +300,7 @@ private fun VaultScreen(
     var selectedGroupId by remember { mutableStateOf<String?>(null) }
     var selectedEntryId by remember { mutableStateOf<String?>(null) }
     var editingEntryId by remember { mutableStateOf<String?>(null) }
+    var creatingEntry by remember { mutableStateOf(false) }
     var syncStatus by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
 
@@ -309,31 +313,57 @@ private fun VaultScreen(
         snapshot.entries.firstOrNull { it.id == id }
     }
 
+    // The mutation already wrote the local file; remote sources are pushed too,
+    // so the local working copy never silently diverges from the server.
+    suspend fun syncAfterChange() {
+        syncStatus = if (source is VaultSource.Remote) {
+            syncStatus = "正在上传…"
+            runCatching {
+                withContext(Dispatchers.IO) { webDavClient.upload(source.config, source.file) }
+            }.fold(
+                onSuccess = { "已同步到 WebDAV" },
+                onFailure = { "已保存到本地，上传失败：${it.message}" }
+            )
+        } else {
+            "已保存到本地"
+        }
+    }
+
+    fun reloadSnapshot() {
+        scope.launch {
+            val updated = withContext(Dispatchers.IO) { repository.snapshot() }
+            onSnapshotChange(updated)
+            syncAfterChange()
+        }
+    }
+
+    if (creatingEntry) {
+        EntryFormScreen(
+            entry = null,
+            snapshot = snapshot,
+            defaultGroupId = selectedGroupId,
+            repository = repository,
+            isRemote = source is VaultSource.Remote,
+            onCancel = { creatingEntry = false },
+            onSaved = {
+                creatingEntry = false
+                reloadSnapshot()
+            }
+        )
+        return
+    }
+
     if (editing != null) {
-        EditEntryScreen(
+        EntryFormScreen(
             entry = editing,
+            snapshot = snapshot,
+            defaultGroupId = editing.groupId,
             repository = repository,
             isRemote = source is VaultSource.Remote,
             onCancel = { editingEntryId = null },
             onSaved = {
                 editingEntryId = null
-                scope.launch {
-                    val updated = withContext(Dispatchers.IO) { repository.snapshot() }
-                    onSnapshotChange(updated)
-                    if (source is VaultSource.Remote) {
-                        syncStatus = "正在上传…"
-                        syncStatus = runCatching {
-                            withContext(Dispatchers.IO) {
-                                webDavClient.upload(source.config, source.file)
-                            }
-                        }.fold(
-                            onSuccess = { "已保存并同步到 WebDAV" },
-                            onFailure = { "已保存到本地，上传失败：${it.message}" }
-                        )
-                    } else {
-                        syncStatus = "已保存到本地"
-                    }
-                }
+                reloadSnapshot()
             }
         )
         return
@@ -364,6 +394,7 @@ private fun VaultScreen(
                 Text(it, style = MaterialTheme.typography.labelSmall)
             }
             Spacer(Modifier.weight(1f))
+            TextButton(onClick = { creatingEntry = true }) { Text("+ 新建") }
             TextButton(onClick = onOpenOther) { Text("打开其他数据库") }
             Spacer(Modifier.width(6.dp))
             TextButton(onClick = onLock) { Text("锁定") }
@@ -381,32 +412,55 @@ private fun VaultScreen(
                 entry = selected,
                 repository = repository,
                 modifier = Modifier.weight(1f),
-                onEdit = { entry -> editingEntryId = entry.id }
+                onEdit = { entry -> editingEntryId = entry.id },
+                onDelete = { entry ->
+                    scope.launch {
+                        try {
+                            withContext(Dispatchers.IO) { repository.deleteEntry(entry.id) }
+                            selectedEntryId = null
+                            val updated = withContext(Dispatchers.IO) { repository.snapshot() }
+                            onSnapshotChange(updated)
+                            syncAfterChange()
+                        } catch (t: Throwable) {
+                            syncStatus = "删除失败：${t.message}"
+                        }
+                    }
+                }
             )
         }
     }
 }
 
 @Composable
-private fun EditEntryScreen(
-    entry: EntryItem,
+private fun EntryFormScreen(
+    entry: EntryItem?,
+    snapshot: VaultSnapshot,
+    defaultGroupId: String?,
     repository: VaultRepositoryImpl,
     isRemote: Boolean,
     onCancel: () -> Unit,
     onSaved: () -> Unit
 ) {
-    var title by remember(entry.id) { mutableStateOf(entry.title) }
-    var username by remember(entry.id) { mutableStateOf(entry.username) }
-    var password by remember(entry.id) { mutableStateOf("") }
-    var url by remember(entry.id) { mutableStateOf(entry.url) }
-    var notes by remember(entry.id) { mutableStateOf(entry.notes) }
-    var loadingPassword by remember(entry.id) { mutableStateOf(true) }
+    val isNew = entry == null
+    var title by remember(entry?.id) { mutableStateOf(entry?.title.orEmpty()) }
+    var username by remember(entry?.id) { mutableStateOf(entry?.username.orEmpty()) }
+    var password by remember(entry?.id) { mutableStateOf("") }
+    var url by remember(entry?.id) { mutableStateOf(entry?.url.orEmpty()) }
+    var notes by remember(entry?.id) { mutableStateOf(entry?.notes.orEmpty()) }
+    var groupId by remember(entry?.id) { mutableStateOf(defaultGroupId) }
+    var loadingPassword by remember(entry?.id) { mutableStateOf(!isNew) }
     var saving by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
+    var groupMenuOpen by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
 
-    LaunchedEffect(entry.id) {
-        val chars = withContext(Dispatchers.IO) { repository.readPassword(entry.id) }
+    LaunchedEffect(entry?.id) {
+        val active = entry
+        if (active == null) {
+            loadingPassword = false
+            return@LaunchedEffect
+        }
+        val chars = withContext(Dispatchers.IO) { repository.readPassword(active.id) }
         password = chars?.let {
             val text = it.concatToString()
             it.fill('\u0000')
@@ -419,7 +473,10 @@ private fun EditEntryScreen(
         Row(verticalAlignment = Alignment.CenterVertically) {
             TextButton(onClick = onCancel, enabled = !saving) { Text("← 取消") }
             Spacer(Modifier.width(8.dp))
-            Text("编辑条目", style = MaterialTheme.typography.titleMedium)
+            Text(
+                if (isNew) "新建条目" else "编辑条目",
+                style = MaterialTheme.typography.titleMedium
+            )
             Spacer(Modifier.weight(1f))
             Text(
                 if (isRemote) "保存后会同步到 WebDAV" else "保存到本地数据库",
@@ -473,15 +530,59 @@ private fun EditEntryScreen(
                 minLines = 3,
                 modifier = Modifier.fillMaxWidth()
             )
-            Text(
-                "自定义字段保持原样，不会因本次编辑丢失。",
-                style = MaterialTheme.typography.labelSmall
-            )
+
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "分组",
+                    modifier = Modifier.width(56.dp),
+                    style = MaterialTheme.typography.labelMedium
+                )
+                Box {
+                    TextButton(
+                        onClick = { groupMenuOpen = true },
+                        enabled = !saving
+                    ) {
+                        Text(groupTitle(snapshot, groupId))
+                    }
+                    DropdownMenu(
+                        expanded = groupMenuOpen,
+                        onDismissRequest = { groupMenuOpen = false }
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text("根分组") },
+                            onClick = {
+                                groupId = null
+                                groupMenuOpen = false
+                            }
+                        )
+                        snapshot.groups.forEach { group ->
+                            DropdownMenuItem(
+                                text = { Text(group.title.ifBlank { "(未命名分组)" }) },
+                                onClick = {
+                                    groupId = group.id
+                                    groupMenuOpen = false
+                                }
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (!isNew) {
+                Text(
+                    "自定义字段保持原样，不会因本次编辑丢失。",
+                    style = MaterialTheme.typography.labelSmall
+                )
+            }
         }
 
         error?.let {
             Spacer(Modifier.height(8.dp))
-            Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+            Text(
+                it,
+                color = MaterialTheme.colorScheme.error,
+                style = MaterialTheme.typography.bodySmall
+            )
         }
 
         Spacer(Modifier.height(16.dp))
@@ -496,7 +597,7 @@ private fun EditEntryScreen(
                         val pwd = password.toCharArray()
                         try {
                             val draft = EntryDraft(
-                                groupId = null,
+                                groupId = groupId,
                                 title = title,
                                 username = username,
                                 password = pwd,
@@ -507,7 +608,11 @@ private fun EditEntryScreen(
                                 extraFields = null
                             )
                             withContext(Dispatchers.IO) {
-                                repository.updateEntry(entry.id, draft)
+                                if (entry == null) {
+                                    repository.createEntry(draft)
+                                } else {
+                                    repository.updateEntry(entry.id, draft)
+                                }
                             }
                             onSaved()
                         } catch (t: Throwable) {
@@ -526,6 +631,12 @@ private fun EditEntryScreen(
     }
 }
 
+private fun groupTitle(snapshot: VaultSnapshot, groupId: String?): String =
+    if (groupId == null) {
+        "根分组"
+    } else {
+        snapshot.groupById(groupId)?.title?.ifBlank { "(未命名分组)" } ?: "根分组"
+    }
 @Composable
 private fun Separator() {
     Box(
@@ -628,7 +739,8 @@ private fun DetailPane(
     entry: EntryItem?,
     repository: VaultRepositoryImpl,
     modifier: Modifier,
-    onEdit: (EntryItem) -> Unit
+    onEdit: (EntryItem) -> Unit,
+    onDelete: (EntryItem) -> Unit
 ) {
     if (entry == null) {
         Box(modifier.fillMaxHeight(), contentAlignment = Alignment.Center) {
@@ -638,7 +750,25 @@ private fun DetailPane(
     }
 
     var password by remember(entry.id) { mutableStateOf<String?>(null) }
+    var confirmDelete by remember(entry.id) { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
+
+    if (confirmDelete) {
+        AlertDialog(
+            onDismissRequest = { confirmDelete = false },
+            title = { Text("删除条目") },
+            text = { Text("确定删除「${entry.title.ifBlank { "(无标题)" }}」？此操作不可撤销。") },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmDelete = false
+                    onDelete(entry)
+                }) { Text("删除") }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmDelete = false }) { Text("取消") }
+            }
+        )
+    }
 
     Column(modifier.fillMaxHeight().padding(24.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -648,6 +778,9 @@ private fun DetailPane(
                 modifier = Modifier.weight(1f)
             )
             TextButton(onClick = { onEdit(entry) }) { Text("编辑") }
+            TextButton(onClick = { confirmDelete = true }) {
+                Text("删除", color = MaterialTheme.colorScheme.error)
+            }
         }
         if (entry.isExpired) {
             Text(

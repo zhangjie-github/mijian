@@ -202,17 +202,20 @@ P1 实际修复内容：
   - 详情页新增编辑表单，密码通过 `readPassword` 按需读取后填充。
   - 顺带修复：新建条目此前只调用 `Group.addChildEntry`，没有登记 `entryIndexes`，导致新建后按 id 更新报「条目不存在」。改用 `Database.addEntryTo` / `removeEntryFrom` 同时维护分组树与索引。
   - `EntryDraft.extraFields` 改为可空：`null` 表示部分更新时保留现有自定义字段，空列表才清空。
+- 桌面端补齐新建与删除：
+  - 工具栏「+ 新建」进入同一张表单，可选目标分组；详情页「删除」带二次确认。
+  - 表单由 `EntryFormScreen` 统一承担新建与编辑，编辑时才读取密码。
+  - 新增 3 项持久化测试：新建后重开仍在、删除后重开不复活、新建后可立即按 id 更新。
 
 验证结果：
 
-- `:core` 21 项（含 4 项 WebDAV）、`:vault-kdbx` 6 项（含 WebDAV 编辑回传往返、部分更新不丢自定义字段）、`:database-core` 3 项全部通过；`:app:assembleDebug` 与 `:desktop-app:compileKotlin` 通过。
+- `:core` 21 项（含 4 项 WebDAV）、`:vault-kdbx` 9 项、`:database-core` 3 项全部通过；`:app:assembleDebug` 与 `:desktop-app:compileKotlin` 通过。
 - 桌面应用在 Windows 上成功启动并渲染界面。
 - 用本地极简 WebDAV 服务（PROPFIND 207 / GET 200）确认协议链路可用。
 - 桌面端 GUI 的解锁与 WebDAV 点击交互未做自动化验证：应用窗口被宿主 IDE 遮挡，自动切换焦点会干扰其他应用，故停在渲染与协议层验证。
 
 后续工作：
 
-- 桌面端新建与删除条目的入口（编辑已完成）。
 - 桌面端剪贴板清理、空闲锁定、DPAPI 保存 WebDAV 密码。
 - `:crypto-api` 尚未抽出，`database-core` 仍直接依赖 `:crypto-bc`。
 
