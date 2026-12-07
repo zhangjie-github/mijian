@@ -62,6 +62,9 @@ data class FieldDraft(
  * The password is held in a separate buffer and wiped when [close] is called.
  * When [groupId] is null on update, the entry keeps its current group; on
  * create it is placed in the database root group.
+ *
+ * [extraFields] of null means "leave the existing custom fields untouched",
+ * which is what a partial edit form needs; an empty list clears them.
  */
 class EntryDraft(
     val groupId: String?,
@@ -71,7 +74,7 @@ class EntryDraft(
     val url: String,
     val notes: String,
     val standardIconId: Int?,
-    val extraFields: List<FieldDraft> = emptyList()
+    val extraFields: List<FieldDraft>? = null
 ) : AutoCloseable {
 
     val username: String = username

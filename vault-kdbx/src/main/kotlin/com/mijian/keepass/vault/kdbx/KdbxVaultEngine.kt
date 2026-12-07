@@ -113,12 +113,11 @@ class KdbxVaultEngine(
 
         val entry = Entry(EntryKDBX())
         applyDraft(entry, draft, isNew = true)
-        group.addChildEntry(entry)
-        entry.parent = group
+        database.addEntryTo(entry, group)
         entry.touch(modified = true, touchParents = true)
 
         return EntryMutation(entry.toItem()) {
-            group.removeChildEntry(entry)
+            database.removeEntryFrom(entry, group)
             group.touch(modified = true, touchParents = true)
         }
     }
@@ -149,10 +148,11 @@ class KdbxVaultEngine(
             if (targetGroup != null &&
                 currentParent?.nodeIdKDBX?.id?.toString() != targetGroupId
             ) {
-                currentParent?.removeChildEntry(entry)
-                currentParent?.touch(modified = true, touchParents = true)
-                targetGroup.addChildEntry(entry)
-                entry.parent = targetGroup
+                currentParent?.let {
+                    database.removeEntryFrom(entry, it)
+                    it.touch(modified = true, touchParents = true)
+                }
+                database.addEntryTo(entry, targetGroup)
             }
         }
         entry.touch(modified = true, touchParents = true)
@@ -173,10 +173,11 @@ class KdbxVaultEngine(
 
                 val currentParent = entry.parent
                 if (oldParent != null && currentParent?.nodeId != oldParent.nodeId) {
-                    currentParent?.removeChildEntry(entry)
-                    currentParent?.touch(modified = true, touchParents = true)
-                    oldParent.addChildEntry(entry)
-                    entry.parent = oldParent
+                    currentParent?.let {
+                        database.removeEntryFrom(entry, it)
+                        it.touch(modified = true, touchParents = true)
+                    }
+                    database.addEntryTo(entry, oldParent)
                 }
                 entry.touch(modified = true, touchParents = true)
                 oldPassword.fill('\u0000')
@@ -197,11 +198,10 @@ class KdbxVaultEngine(
         val parent = entry.parent
             ?: throw IllegalStateException("条目不属于任何分组")
 
-        parent.removeChildEntry(entry)
+        database.removeEntryFrom(entry, parent)
         parent.touch(modified = true, touchParents = true)
         return EntryMutation(entry.toItem()) {
-            parent.addChildEntry(entry)
-            entry.parent = parent
+            database.addEntryTo(entry, parent)
             parent.touch(modified = true, touchParents = true)
         }
     }
@@ -265,16 +265,18 @@ class KdbxVaultEngine(
             entry.icon = IconImage(IconImageStandard(iconId))
         }
 
-        if (!isNew) {
-            // Only replace editable fields; OTP / KP2A entries must survive.
-            entry.getExtraFields()
-                .filterNot { ExtraFields.isReserved(it.name) }
-                .forEach { entry.entryKDBX?.removeField(it.name) }
-        }
-        draft.extraFields.filter { it.name.isNotBlank() }.forEach {
-            entry.putExtraField(
-                Field(it.name.trim(), ProtectedString(it.protected, it.value))
-            )
+        draft.extraFields?.let { fields ->
+            if (!isNew) {
+                // Only replace editable fields; OTP / KP2A entries must survive.
+                entry.getExtraFields()
+                    .filterNot { ExtraFields.isReserved(it.name) }
+                    .forEach { entry.entryKDBX?.removeField(it.name) }
+            }
+            fields.filter { it.name.isNotBlank() }.forEach {
+                entry.putExtraField(
+                    Field(it.name.trim(), ProtectedString(it.protected, it.value))
+                )
+            }
         }
     }
 
