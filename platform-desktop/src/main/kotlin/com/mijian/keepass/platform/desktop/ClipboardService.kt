@@ -19,7 +19,11 @@ class ClipboardService(
     private val schedule: (delayMillis: Long, action: () -> Unit) -> Unit = { delay, action ->
         sharedTimer.schedule(
             object : TimerTask() {
-                override fun run() = action()
+                override fun run() {
+                    // An uncaught exception would kill the shared timer thread and
+                    // silently disable every later clipboard clear.
+                    runCatching { action() }
+                }
             },
             delay
         )
