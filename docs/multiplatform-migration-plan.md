@@ -228,6 +228,8 @@ P1 实际修复内容：
 验证结果：
 
 - `:core` 32 项、`:vault-kdbx` 14 项、`:platform-desktop` 11 项、`:database-core` 3 项全部通过；`:app:assembleDebug` 与 `:desktop-app:compileKotlin` 通过。
+- 界面按 1Password 风格重做：中性灰底 + 单一蓝色强调、三栏布局、字母方块与字段卡片。
+  - 图标全部内联为 `ImageVector`（`MijianIcons`）。曾用 `material-icons-extended`，但它让安装包从 72 MB 涨到 107 MB，只为 9 个图标，内联后回到 72 MB。
 - 桌面应用在 Windows 上成功启动并渲染界面。
 - 用本地极简 WebDAV 服务（PROPFIND 207 / GET 200）确认协议链路可用。
 - 桌面端 GUI 的解锁与 WebDAV 点击交互未做自动化验证：应用窗口被宿主 IDE 遮挡，自动切换焦点会干扰其他应用，故停在渲染与协议层验证。

@@ -1,24 +1,31 @@
 package com.mijian.keepass.desktop
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -27,8 +34,13 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.mijian.keepass.core.webdav.RemoteEntry
 import com.mijian.keepass.core.webdav.WebDavClient
 import com.mijian.keepass.core.webdav.WebDavConfig
@@ -103,106 +115,170 @@ fun WebDavScreen(
         }
     }
 
-    Column(Modifier.fillMaxSize().padding(24.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            TextButton(onClick = onBack, enabled = !loading) { Text("← 返回") }
-            Spacer(Modifier.width(8.dp))
-            Text("从 WebDAV 打开", style = MaterialTheme.typography.titleMedium)
-            Spacer(Modifier.weight(1f))
-            Text(
-                if (connected) "/${currentPath.trim('/')}" else "未连接",
-                style = MaterialTheme.typography.bodySmall
-            )
-        }
-        Spacer(Modifier.height(16.dp))
-
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+        Column(
+            Modifier.widthIn(max = 780.dp).fillMaxHeight()
+                .padding(horizontal = 28.dp, vertical = 24.dp)
         ) {
-            OutlinedTextField(
-                value = server,
-                onValueChange = { server = it },
-                label = { Text("服务器地址") },
-                placeholder = { Text("https://dav.example.com/dav") },
-                singleLine = true,
-                enabled = !loading,
-                modifier = Modifier.weight(2f)
-            )
-            OutlinedTextField(
-                value = username,
-                onValueChange = { username = it },
-                label = { Text("账号") },
-                singleLine = true,
-                enabled = !loading,
-                modifier = Modifier.weight(1f)
-            )
-            OutlinedTextField(
-                value = password,
-                onValueChange = { password = it },
-                label = { Text("密码") },
-                singleLine = true,
-                enabled = !loading,
-                visualTransformation = PasswordVisualTransformation(),
-                modifier = Modifier.weight(1f)
-            )
-            Button(
-                onClick = { load(currentPath) },
-                enabled = !loading && server.isNotBlank()
-            ) {
-                Text(if (loading) "连接中…" else "连接")
-            }
-        }
-
-        if (!store.canPersistPassword()) {
-            Spacer(Modifier.height(6.dp))
-            Text(
-                "当前平台不支持加密保存密码，下次需重新输入",
-                style = MaterialTheme.typography.labelSmall
-            )
-        }
-
-        error?.let {
-            Spacer(Modifier.height(12.dp))
-            Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
-        }
-
-        Spacer(Modifier.height(16.dp))
-        HorizontalDivider()
-        Spacer(Modifier.height(8.dp))
-
-        if (!connected) {
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onClick = onBack, enabled = !loading, modifier = Modifier.size(32.dp)) {
+                    Icon(
+                        MijianIcons.ArrowBack,
+                        contentDescription = "返回",
+                        tint = MijianColors.TextSecondary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+                Spacer(Modifier.width(6.dp))
+                Icon(
+                    MijianIcons.Cloud,
+                    contentDescription = null,
+                    tint = MijianColors.Accent,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(Modifier.width(8.dp))
                 Text(
-                    "填写服务器地址与账号后点击「连接」",
-                    style = MaterialTheme.typography.bodySmall
+                    "从 WebDAV 打开",
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MijianColors.TextPrimary
+                )
+                Spacer(Modifier.weight(1f))
+                Text(
+                    if (connected) "/${currentPath.trim('/')}" else "未连接",
+                    fontSize = 11.sp,
+                    color = MijianColors.TextSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
-            return@Column
-        }
 
-        LazyColumn(Modifier.fillMaxSize()) {
-            if (currentPath.isNotBlank()) {
-                item {
-                    RemoteRow("..", true, null) { load(parentPath(currentPath)) }
-                }
-            }
-            items(entries) { entry ->
-                RemoteRow(
-                    name = entry.name,
-                    isDirectory = entry.isDirectory,
-                    size = entry.size
-                ) {
-                    if (entry.isDirectory) load(entry.path) else open(entry)
-                }
-            }
-            if (entries.isEmpty()) {
-                item {
-                    Box(
-                        Modifier.fillMaxWidth().padding(24.dp),
-                        contentAlignment = Alignment.Center
+            Spacer(Modifier.height(16.dp))
+
+            Card(
+                shape = RoundedCornerShape(MijianDimens.Card),
+                colors = CardDefaults.cardColors(containerColor = MijianColors.Surface),
+                border = androidx.compose.foundation.BorderStroke(1.dp, MijianColors.Divider),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(Modifier.padding(16.dp)) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text("目录为空", style = MaterialTheme.typography.bodySmall)
+                        OutlinedTextField(
+                            value = server,
+                            onValueChange = { server = it },
+                            label = { Text("服务器地址", fontSize = 13.sp) },
+                            placeholder = { Text("https://dav.example.com/dav", fontSize = 13.sp) },
+                            singleLine = true,
+                            enabled = !loading,
+                            shape = RoundedCornerShape(MijianDimens.Control),
+                            modifier = Modifier.weight(2f)
+                        )
+                        OutlinedTextField(
+                            value = username,
+                            onValueChange = { username = it },
+                            label = { Text("账号", fontSize = 13.sp) },
+                            singleLine = true,
+                            enabled = !loading,
+                            shape = RoundedCornerShape(MijianDimens.Control),
+                            modifier = Modifier.weight(1f)
+                        )
+                        OutlinedTextField(
+                            value = password,
+                            onValueChange = { password = it },
+                            label = { Text("密码", fontSize = 13.sp) },
+                            singleLine = true,
+                            enabled = !loading,
+                            visualTransformation = PasswordVisualTransformation(),
+                            shape = RoundedCornerShape(MijianDimens.Control),
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+
+                    Spacer(Modifier.height(10.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (!store.canPersistPassword()) {
+                            Text(
+                                "当前平台不支持加密保存密码，下次需重新输入",
+                                fontSize = 10.sp,
+                                color = MijianColors.TextSecondary
+                            )
+                        }
+                        Spacer(Modifier.weight(1f))
+                        Button(
+                            onClick = { load(currentPath) },
+                            enabled = !loading && server.isNotBlank(),
+                            shape = RoundedCornerShape(MijianDimens.Control),
+                            modifier = Modifier.height(38.dp)
+                        ) {
+                            Text(if (loading) "连接中…" else "连接", fontSize = 13.sp)
+                        }
+                    }
+                }
+            }
+
+            error?.let {
+                Spacer(Modifier.height(10.dp))
+                Text(it, color = MijianColors.Danger, fontSize = 12.sp)
+            }
+
+            Spacer(Modifier.height(16.dp))
+
+            Card(
+                shape = RoundedCornerShape(MijianDimens.Card),
+                colors = CardDefaults.cardColors(containerColor = MijianColors.Surface),
+                border = androidx.compose.foundation.BorderStroke(1.dp, MijianColors.Divider),
+                modifier = Modifier.fillMaxWidth().weight(1f)
+            ) {
+                if (!connected) {
+                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Icon(
+                                MijianIcons.Cloud,
+                                contentDescription = null,
+                                tint = MijianColors.Divider,
+                                modifier = Modifier.size(32.dp)
+                            )
+                            Spacer(Modifier.height(8.dp))
+                            Text(
+                                "填写服务器地址与账号后点击「连接」",
+                                fontSize = 12.sp,
+                                color = MijianColors.TextSecondary
+                            )
+                        }
+                    }
+                } else {
+                    LazyColumn(Modifier.fillMaxSize().padding(vertical = 6.dp)) {
+                        if (currentPath.isNotBlank()) {
+                            item {
+                                RemoteRow("..", true, null) { load(parentPath(currentPath)) }
+                            }
+                        }
+                        items(entries) { entry ->
+                            RemoteRow(
+                                name = entry.name,
+                                isDirectory = entry.isDirectory,
+                                size = entry.size
+                            ) {
+                                if (entry.isDirectory) load(entry.path) else open(entry)
+                            }
+                        }
+                        if (entries.isEmpty()) {
+                            item {
+                                Box(
+                                    Modifier.fillMaxWidth().padding(24.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        "目录为空",
+                                        fontSize = 12.sp,
+                                        color = MijianColors.TextSecondary
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -218,18 +294,35 @@ private fun RemoteRow(
     onClick: () -> Unit
 ) {
     Row(
-        modifier = Modifier.fillMaxWidth()
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 6.dp, vertical = 1.dp)
+            .clip(RoundedCornerShape(8.dp))
             .clickable(onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 10.dp),
+            .padding(horizontal = 10.dp, vertical = 9.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
+        Icon(
+            if (isDirectory) MijianIcons.Folder else MijianIcons.Description,
+            contentDescription = null,
+            tint = if (isDirectory) MijianColors.Accent else MijianColors.TextSecondary,
+            modifier = Modifier.size(16.dp)
+        )
+        Spacer(Modifier.width(10.dp))
         Text(
-            if (isDirectory) "[目录] $name" else name,
-            style = MaterialTheme.typography.bodyMedium,
+            name,
+            fontSize = 13.sp,
+            color = MijianColors.TextPrimary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f)
         )
         if (!isDirectory && size != null) {
-            Text(formatSize(size), style = MaterialTheme.typography.bodySmall)
+            Text(
+                formatSize(size),
+                fontSize = 11.sp,
+                color = MijianColors.TextSecondary
+            )
         }
     }
 }
