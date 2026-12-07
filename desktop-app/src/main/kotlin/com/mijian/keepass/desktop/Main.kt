@@ -932,8 +932,8 @@ private fun EntryRow(
             .padding(horizontal = 10.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        LetterTile(
-            text = entry.title,
+        EntryBadge(
+            entry = entry,
             background = if (selected) MijianColors.Surface else MijianColors.IconTile,
             size = 34
         )
@@ -964,12 +964,12 @@ private fun EntryRow(
 }
 
 @Composable
-private fun LetterTile(
-    text: String,
+private fun EntryBadge(
+    entry: EntryItem,
     background: Color,
     size: Int
 ) {
-    val letter = text.trim().take(1).uppercase().ifBlank { "?" }
+    val vector = entryIconVector(entry.standardIconId)
     Box(
         modifier = Modifier
             .size(size.dp)
@@ -977,13 +977,43 @@ private fun LetterTile(
             .background(background),
         contentAlignment = Alignment.Center
     ) {
-        Text(
-            letter,
-            fontSize = (size * 0.42f).sp,
-            fontWeight = FontWeight.SemiBold,
-            color = MijianColors.Accent
-        )
+        if (vector != null) {
+            Icon(
+                vector,
+                contentDescription = null,
+                tint = MijianColors.Accent,
+                modifier = Modifier.size((size * 0.52f).dp)
+            )
+        } else {
+            Text(
+                entry.title.trim().take(1).uppercase().ifBlank { "?" },
+                fontSize = (size * 0.42f).sp,
+                fontWeight = FontWeight.SemiBold,
+                color = MijianColors.Accent
+            )
+        }
     }
+}
+
+/**
+ * KeePass stores a numeric icon id (0..68) per entry. Only the classes that are
+ * visually distinguishable from each other are mapped; the rest fall back to a
+ * letter tile, because rendering the same key glyph for every entry tells the
+ * user nothing.
+ */
+private fun entryIconVector(standardIconId: Int): ImageVector? = when (standardIconId) {
+    1, 8, 12, 16, 35 -> MijianIcons.Globe
+    19, 25, 40 -> MijianIcons.Email
+    3, 18, 23, 30 -> MijianIcons.Computer
+    36 -> MijianIcons.Archive
+    39 -> MijianIcons.Schedule
+    7, 22, 44 -> MijianIcons.Notes
+    48, 49, 50 -> MijianIcons.Folder
+    51 -> MijianIcons.LockOpen
+    52 -> MijianIcons.Lock
+    61 -> MijianIcons.Star
+    37, 66 -> MijianIcons.Paid
+    else -> null
 }
 
 @Composable
@@ -1047,8 +1077,8 @@ private fun DetailPane(
             .padding(horizontal = 28.dp, vertical = 24.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            LetterTile(
-                text = entry.title,
+            EntryBadge(
+                entry = entry,
                 background = MijianColors.Surface,
                 size = 44
             )
