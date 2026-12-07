@@ -82,6 +82,11 @@ class VaultRepositoryImpl(
         }
     }
 
+    override suspend fun readPassword(entryId: String): CharArray? = mutex.withLock {
+        val session = current ?: throw IllegalStateException("数据库尚未解锁")
+        engine.readPassword(session, entryId)
+    }
+
     private suspend fun mutateEntry(
         draft: EntryDraft,
         block: (VaultSession) -> EntryMutation

@@ -60,6 +60,7 @@ android {
 dependencies {
     implementation(project(":database-core"))
     implementation(project(":core"))
+    implementation(project(":vault-kdbx"))
 
     implementation("androidx.core:core-ktx:1.16.0")
     implementation("androidx.activity:activity-compose:1.10.1")

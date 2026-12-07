@@ -1,4 +1,4 @@
-package com.mijian.keepass.data
+package com.mijian.keepass.vault.kdbx
 
 import com.kunzisoft.keepass.database.element.Field
 import java.util.Locale

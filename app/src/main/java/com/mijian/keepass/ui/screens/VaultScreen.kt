@@ -386,7 +386,7 @@ private fun BiometricEnrollPrompt(viewModel: AppViewModel, record: DatabaseRecor
     var visible by remember(record.id) {
         mutableStateOf(
             available &&
-                VaultRepository.session?.record?.id == record.id &&
+                VaultRepository.session?.ref?.id == record.id &&
                 !store.has(record.id) &&
                 !store.isPromptDismissed(record.id)
         )
@@ -417,7 +417,7 @@ private fun BiometricEnrollPrompt(viewModel: AppViewModel, record: DatabaseRecor
                     visible = false
                     val session = VaultRepository.session
                     val activity = context as? FragmentActivity
-                    if (session == null || session.record.id != record.id || activity == null) {
+                    if (session == null || session.ref.id != record.id || activity == null) {
                         store.markPromptDismissed(record.id)
                         return@TextButton
                     }

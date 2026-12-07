@@ -17,7 +17,7 @@ import com.mijian.keepass.core.vault.DatabaseRef
 import com.mijian.keepass.core.vault.VaultState
 import com.mijian.keepass.data.DatabaseRecord
 import com.mijian.keepass.data.DatabaseStore
-import com.mijian.keepass.data.ExtraFields
+import com.mijian.keepass.vault.kdbx.ExtraFields
 import com.mijian.keepass.data.SyncConfigStore
 import com.mijian.keepass.data.VaultRepository
 import com.mijian.keepass.data.WebDavClient
@@ -186,8 +186,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun openDatabase(record: DatabaseRecord) {
         val session = VaultRepository.session
-        if (unlockedRecord != null && session != null && session.record.id == record.id) {
-            unlockedRecord = session.record
+        if (unlockedRecord != null && session != null && session.ref.id == record.id) {
+            unlockedRecord = record
             entries = sortEntries(VaultRepository.allEntries())
             groups = VaultRepository.topGroups()
             selectedGroup = null
@@ -630,7 +630,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             if (!isKdbx(temp)) {
                 throw IOException("云端文件不是有效的 KDBX 数据库")
             }
-            if (VaultRepository.session?.record?.id == target.name) {
+            if (VaultRepository.session?.ref?.id == target.name) {
                 VaultRepository.lock()
             }
             AtomicFileWriter.write(target.toPath()) { output ->
@@ -743,7 +743,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             if (!isKdbx(temp)) {
                 throw IOException("云端文件不是有效的 KDBX 数据库")
             }
-            val wasUnlocked = VaultRepository.session?.record?.id == record.id
+            val wasUnlocked = VaultRepository.session?.ref?.id == record.id
             if (wasUnlocked) {
                 VaultRepository.lock()
             }
@@ -751,7 +751,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 temp.inputStream().use { it.copyTo(output) }
             }
             localFile.setLastModified(remoteModified ?: System.currentTimeMillis())
-            if (VaultRepository.session?.record?.id == record.id) {
+            if (VaultRepository.session?.ref?.id == record.id) {
                 VaultRepository.lock()
             }
             databaseStore.touch(record)

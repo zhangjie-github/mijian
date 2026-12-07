@@ -72,6 +72,15 @@ interface VaultEngine {
     fun deleteEntry(session: VaultSession, entryId: String): EntryMutation
 
     /**
+     * Reads the password of one entry on demand.
+     *
+     * Deliberately not part of [EntryItem]: snapshots may live in the UI for a
+     * long time, so secrets are fetched only when the user asks to see them.
+     * The caller owns the returned buffer and should wipe it after use.
+     */
+    fun readPassword(session: VaultSession, entryId: String): CharArray?
+
+    /**
      * @param beforeCommit Checked immediately before the new file replaces the old
      * one. Returning false must abort the commit and leave the original file intact.
      */

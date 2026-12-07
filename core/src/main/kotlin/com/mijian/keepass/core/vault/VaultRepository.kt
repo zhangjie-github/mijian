@@ -15,6 +15,11 @@ interface VaultRepository {
 
     suspend fun deleteEntry(entryId: String)
 
+    /**
+     * Reads a password on demand; the caller must wipe the returned buffer.
+     */
+    suspend fun readPassword(entryId: String): CharArray?
+
     suspend fun save(session: VaultSession, options: SaveOptions = SaveOptions())
 
     suspend fun lock()

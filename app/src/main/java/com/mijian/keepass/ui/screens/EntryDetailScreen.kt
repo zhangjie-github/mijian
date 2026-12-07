@@ -63,7 +63,7 @@ import androidx.compose.ui.unit.sp
 import com.kunzisoft.keepass.database.element.Entry
 import com.kunzisoft.keepass.database.element.Field
 import com.mijian.keepass.AppViewModel
-import com.mijian.keepass.data.ExtraFields
+import com.mijian.keepass.vault.kdbx.ExtraFields
 import com.mijian.keepass.ui.components.EntryIcon
 import com.mijian.keepass.ui.components.IconCircleButton
 import com.mijian.keepass.ui.components.MijianCard

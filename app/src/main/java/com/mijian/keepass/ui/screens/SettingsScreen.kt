@@ -379,7 +379,7 @@ fun SettingsScreen(
                                     } else {
                                         val session = VaultRepository.session
                                         val activity = context as? FragmentActivity
-                                        if (session == null || session.record.id != record.id || activity == null) {
+                                        if (session == null || session.ref.id != record.id || activity == null) {
                                             viewModel.showMessage("请先解锁数据库")
                                         } else {
                                             val credentialPassword =

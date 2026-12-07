@@ -214,6 +214,9 @@ class VaultRepositoryTest {
         override fun snapshot(session: VaultSession): VaultSnapshot =
             VaultSnapshot(groups = emptyList(), entries = entries.toList())
 
+        override fun readPassword(session: VaultSession, entryId: String): CharArray? =
+            entries.firstOrNull { it.id == entryId }?.let { "secret".toCharArray() }
+
         override fun createEntry(session: VaultSession, draft: EntryDraft): EntryMutation {
             val item = EntryItem(
                 id = "entry-${nextEntryId++}",

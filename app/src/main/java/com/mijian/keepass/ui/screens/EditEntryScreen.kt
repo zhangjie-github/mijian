@@ -34,7 +34,7 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.unit.dp
 import com.kunzisoft.keepass.database.element.Entry
 import com.mijian.keepass.AppViewModel
-import com.mijian.keepass.data.ExtraFields
+import com.mijian.keepass.vault.kdbx.ExtraFields
 import com.mijian.keepass.ui.components.CustomFieldDraft
 import com.mijian.keepass.ui.components.EntryForm
 import com.mijian.keepass.ui.components.GradientButton

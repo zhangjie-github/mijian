@@ -44,7 +44,7 @@ fun EntryIcon(
 
 private fun loadCustomIcon(uuid: UUID): ImageBitmap? {
     val session = VaultRepository.session ?: return null
-    val cacheKey = "${session.record.id}:$uuid"
+    val cacheKey = "${session.ref.id}:$uuid"
     if (customIconCache.containsKey(cacheKey)) return customIconCache[cacheKey]
 
     val bitmap = runCatching {
