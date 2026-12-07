@@ -16,6 +16,7 @@ kotlin {
 dependencies {
     api(project(":core"))
     api(project(":vault-kdbx"))
+    implementation("net.java.dev.jna:jna-platform:5.14.0")
 
     testImplementation(kotlin("test-junit5"))
     testImplementation("org.junit.jupiter:junit-jupiter:5.10.2")

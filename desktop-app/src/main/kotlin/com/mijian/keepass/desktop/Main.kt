@@ -40,18 +40,22 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Window
 import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberWindowState
+import com.mijian.keepass.core.security.PasswordGenerator
 import com.mijian.keepass.core.vault.DatabaseRef
 import com.mijian.keepass.core.vault.EntryDraft
 import com.mijian.keepass.core.vault.EntryItem
 import com.mijian.keepass.core.vault.UnlockCredential
 import com.mijian.keepass.core.vault.VaultRepositoryImpl
 import com.mijian.keepass.core.vault.VaultSnapshot
+import com.mijian.keepass.core.vault.matches
 import com.mijian.keepass.core.webdav.WebDavClient
 import com.mijian.keepass.core.webdav.WebDavConfig
 import com.mijian.keepass.platform.desktop.ClipboardService
@@ -87,6 +91,24 @@ private sealed interface Screen {
     data class Unlocked(val snapshot: VaultSnapshot, val source: VaultSource) : Screen
 }
 
+/**
+ * Tracks the last user interaction without being Compose state, so mouse moves
+ * do not trigger recomposition on every pointer event.
+ */
+private class ActivityTracker {
+    @Volatile
+    private var lastActivityAt: Long = System.currentTimeMillis()
+
+    fun touch() {
+        lastActivityAt = System.currentTimeMillis()
+    }
+
+    fun idleMillis(): Long = System.currentTimeMillis() - lastActivityAt
+}
+
+private const val IDLE_LOCK_MILLIS = 5 * 60 * 1000L
+private const val IDLE_CHECK_MILLIS = 10_000L
+
 fun main(args: Array<String>) = application {
     val repository = remember {
         VaultRepositoryImpl(KdbxVaultEngine(DesktopPaths.cacheDir))
@@ -106,6 +128,28 @@ fun main(args: Array<String>) = application {
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
+    val activity = remember { ActivityTracker() }
+    val unlocked = screen is Screen.Unlocked
+
+    // Locks the vault after a period without keyboard or pointer input, then
+    // returns to the unlock page of the same database instead of the start page.
+    LaunchedEffect(unlocked) {
+        if (!unlocked) return@LaunchedEffect
+        activity.touch()
+        while (true) {
+            delay(IDLE_CHECK_MILLIS)
+            if (activity.idleMillis() >= IDLE_LOCK_MILLIS) {
+                val current = screen
+                withContext(Dispatchers.IO) { repository.lock() }
+                screen = if (current is Screen.Unlocked) {
+                    Screen.Unlock(current.source)
+                } else {
+                    Screen.Empty
+                }
+                break
+            }
+        }
+    }
 
     fun open(source: VaultSource) {
         error = null
@@ -115,10 +159,23 @@ fun main(args: Array<String>) = application {
     Window(
         onCloseRequest = ::exitApplication,
         title = "密鉴 Mijian",
-        state = rememberWindowState(width = 1100.dp, height = 720.dp)
+        state = rememberWindowState(width = 1100.dp, height = 720.dp),
+        onPreviewKeyEvent = {
+            activity.touch()
+            false
+        }
     ) {
         MaterialTheme {
-            Surface(modifier = Modifier.fillMaxSize()) {
+            Surface(
+                modifier = Modifier.fillMaxSize().pointerInput(Unit) {
+                    awaitPointerEventScope {
+                        while (true) {
+                            awaitPointerEvent(PointerEventPass.Initial)
+                            activity.touch()
+                        }
+                    }
+                }
+            ) {
                 when (val current = screen) {
                     Screen.Empty -> EmptyScreen(
                         lastOpened = recents.lastOpened(),
@@ -306,11 +363,12 @@ private fun VaultScreen(
     var selectedEntryId by remember { mutableStateOf<String?>(null) }
     var editingEntryId by remember { mutableStateOf<String?>(null) }
     var creatingEntry by remember { mutableStateOf(false) }
+    var searchQuery by remember { mutableStateOf("") }
     var syncStatus by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
 
-    val entries = remember(snapshot, selectedGroupId) {
-        snapshot.entriesInGroup(selectedGroupId)
+    val entries = remember(snapshot, selectedGroupId, searchQuery) {
+        snapshot.entriesInGroup(selectedGroupId).filter { it.matches(searchQuery) }
     }
     val selected = entries.firstOrNull { it.id == selectedEntryId }
 
@@ -411,7 +469,13 @@ private fun VaultScreen(
                 selectedEntryId = null
             }
             Separator()
-            EntryPane(entries, selected?.id) { selectedEntryId = it }
+            EntryPane(
+                entries = entries,
+                selectedId = selected?.id,
+                query = searchQuery,
+                onQueryChange = { searchQuery = it },
+                onSelect = { selectedEntryId = it }
+            )
             Separator()
             DetailPane(
                 entry = selected,
@@ -511,15 +575,21 @@ private fun EntryFormScreen(
                 enabled = !saving,
                 modifier = Modifier.fillMaxWidth()
             )
-            OutlinedTextField(
-                value = password,
-                onValueChange = { password = it },
-                label = { Text(if (loadingPassword) "密码（读取中…）" else "密码") },
-                singleLine = true,
-                enabled = !saving && !loadingPassword,
-                visualTransformation = PasswordVisualTransformation(),
-                modifier = Modifier.fillMaxWidth()
-            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                OutlinedTextField(
+                    value = password,
+                    onValueChange = { password = it },
+                    label = { Text(if (loadingPassword) "密码（读取中…）" else "密码") },
+                    singleLine = true,
+                    enabled = !saving && !loadingPassword,
+                    visualTransformation = PasswordVisualTransformation(),
+                    modifier = Modifier.weight(1f)
+                )
+                TextButton(
+                    onClick = { password = PasswordGenerator.generate() },
+                    enabled = !saving && !loadingPassword
+                ) { Text("生成") }
+            }
             OutlinedTextField(
                 value = url,
                 onValueChange = { url = it },
@@ -704,37 +774,49 @@ private fun GroupRow(
 private fun EntryPane(
     entries: List<EntryItem>,
     selectedId: String?,
+    query: String,
+    onQueryChange: (String) -> Unit,
     onSelect: (String) -> Unit
 ) {
-    if (entries.isEmpty()) {
-        Box(
-            Modifier.width(320.dp).fillMaxHeight(),
-            contentAlignment = Alignment.Center
-        ) {
-            Text("没有条目", style = MaterialTheme.typography.bodySmall)
-        }
-        return
-    }
+    Column(Modifier.width(320.dp).fillMaxHeight()) {
+        OutlinedTextField(
+            value = query,
+            onValueChange = onQueryChange,
+            placeholder = { Text("搜索标题、用户名、网址、备注") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)
+        )
 
-    LazyColumn(Modifier.width(320.dp).fillMaxHeight()) {
-        items(entries) { entry ->
-            Column(
-                Modifier.fillMaxWidth()
-                    .background(
-                        if (entry.id == selectedId) MaterialTheme.colorScheme.secondaryContainer
-                        else Color.Transparent
-                    )
-                    .clickable { onSelect(entry.id) }
-                    .padding(horizontal = 16.dp, vertical = 10.dp)
-            ) {
+        if (entries.isEmpty()) {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Text(
-                    entry.title.ifBlank { "(无标题)" },
-                    style = MaterialTheme.typography.bodyLarge
-                )
-                Text(
-                    entry.username.ifBlank { "—" },
+                    if (query.isBlank()) "没有条目" else "没有匹配的条目",
                     style = MaterialTheme.typography.bodySmall
                 )
+            }
+            return@Column
+        }
+
+        LazyColumn(Modifier.fillMaxSize()) {
+            items(entries) { entry ->
+                Column(
+                    Modifier.fillMaxWidth()
+                        .background(
+                            if (entry.id == selectedId) MaterialTheme.colorScheme.secondaryContainer
+                            else Color.Transparent
+                        )
+                        .clickable { onSelect(entry.id) }
+                        .padding(horizontal = 16.dp, vertical = 10.dp)
+                ) {
+                    Text(
+                        entry.title.ifBlank { "(无标题)" },
+                        style = MaterialTheme.typography.bodyLarge
+                    )
+                    Text(
+                        entry.username.ifBlank { "—" },
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
             }
         }
     }

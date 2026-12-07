@@ -51,7 +51,7 @@ fun WebDavScreen(
 
     var server by remember { mutableStateOf(saved?.serverUrl.orEmpty()) }
     var username by remember { mutableStateOf(saved?.username.orEmpty()) }
-    var password by remember { mutableStateOf("") }
+    var password by remember { mutableStateOf(saved?.password.orEmpty()) }
     var currentPath by remember { mutableStateOf(saved?.remotePath.orEmpty()) }
     var entries by remember { mutableStateOf<List<RemoteEntry>>(emptyList()) }
     var loading by remember { mutableStateOf(false) }
@@ -73,7 +73,7 @@ fun WebDavScreen(
                 entries = list
                 currentPath = path
                 connected = true
-                store.save(WebDavConnection(server.trim(), path, username.trim()))
+                store.save(WebDavConnection(server.trim(), path, username.trim(), password))
             } catch (t: Throwable) {
                 error = t.message ?: "无法连接 WebDAV"
             } finally {
@@ -152,6 +152,14 @@ fun WebDavScreen(
             ) {
                 Text(if (loading) "连接中…" else "连接")
             }
+        }
+
+        if (!store.canPersistPassword()) {
+            Spacer(Modifier.height(6.dp))
+            Text(
+                "当前平台不支持加密保存密码，下次需重新输入",
+                style = MaterialTheme.typography.labelSmall
+            )
         }
 
         error?.let {

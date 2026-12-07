@@ -210,17 +210,24 @@ P1 实际修复内容：
   - `:platform-desktop` 新增 `ClipboardService`：复制后 30 秒清除，且仅当剪贴板内容仍是同一值，避免覆盖用户之后复制的其他内容。
   - 详情页的用户名、密码、网址各带复制按钮，密码按需读取后立即清零本地缓冲。
   - 新增 3 项测试：按时清除、保留用户的新内容、空内容不误删。
+- 桌面端功能补齐：
+  - `:core` 新增 `EntryItem.matches` / `VaultSnapshot.search`：在标题、用户名、网址、备注、标签上做不区分大小写的匹配。桌面端条目栏顶部加搜索框，与分组过滤叠加。
+  - `:core` 新增 `PasswordGenerator`：基于 `SecureRandom`，每类启用的字符至少出现一次，支持长度与去除歧义字符。编辑表单密码旁加「生成」。
+  - 空闲 5 分钟自动锁定，并回到该库的解锁页（WebDAV 来源不必重新浏览目录）。活动跟踪用非 Compose State 的 `ActivityTracker`，避免鼠标移动触发重组。
+  - `:platform-desktop` 新增 `SecretStore`：Windows 上用 DPAPI（JNA `Crypt32Util`）加密 WebDAV 密码后写入 `webdav.properties`；非 Windows 不落盘，界面提示需每次输入。
+  - 新增 19 项测试：搜索 5 项、密码生成器 6 项、DPAPI 4 项、配置读写 4 项（含「不得明文保存密码」断言）。
 
 验证结果：
 
-- `:core` 21 项、`:vault-kdbx` 9 项、`:platform-desktop` 3 项、`:database-core` 3 项全部通过；`:app:assembleDebug` 与 `:desktop-app:compileKotlin` 通过。
+- `:core` 32 项、`:vault-kdbx` 9 项、`:platform-desktop` 11 项、`:database-core` 3 项全部通过；`:app:assembleDebug` 与 `:desktop-app:compileKotlin` 通过。
 - 桌面应用在 Windows 上成功启动并渲染界面。
 - 用本地极简 WebDAV 服务（PROPFIND 207 / GET 200）确认协议链路可用。
 - 桌面端 GUI 的解锁与 WebDAV 点击交互未做自动化验证：应用窗口被宿主 IDE 遮挡，自动切换焦点会干扰其他应用，故停在渲染与协议层验证。
 
 后续工作：
 
-- 桌面端搜索、密码生成器、空闲锁定、DPAPI 保存 WebDAV 密码。
+- 桌面端条目/分组排序与分组管理（创建、重命名、移动）。
+- 桌面端打包分发（`nativeDistributions` 已配置 MSI 目标，未实测产物）。
 - `:crypto-api` 尚未抽出，`database-core` 仍直接依赖 `:crypto-bc`。
 
 ---
