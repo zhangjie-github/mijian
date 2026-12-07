@@ -61,6 +61,7 @@ import com.mijian.keepass.core.webdav.WebDavConfig
 import com.mijian.keepass.platform.desktop.ClipboardService
 import com.mijian.keepass.platform.desktop.DesktopPaths
 import com.mijian.keepass.platform.desktop.RecentFilesStore
+import com.mijian.keepass.platform.desktop.pickKeyFile
 import com.mijian.keepass.platform.desktop.pickKdbxFile
 import com.mijian.keepass.vault.kdbx.KdbxVaultEngine
 import kotlinx.coroutines.Dispatchers
@@ -198,7 +199,7 @@ fun main(args: Array<String>) = application {
                         busy = busy,
                         error = error,
                         isRemote = current.source is VaultSource.Remote,
-                        onUnlock = { password ->
+                        onUnlock = { password, keyFile ->
                             scope.launch {
                                 busy = true
                                 error = null
@@ -209,13 +210,17 @@ fun main(args: Array<String>) = application {
                                         name = file.nameWithoutExtension,
                                         filePath = file.absolutePath
                                     )
-                                    val credential = password.toCharArray()
+                                    val passwordChars =
+                                        password.takeIf { it.isNotEmpty() }?.toCharArray()
                                     try {
                                         withContext(Dispatchers.IO) {
-                                            repository.unlock(ref, UnlockCredential(credential))
+                                            repository.unlock(
+                                                ref,
+                                                UnlockCredential(passwordChars, keyFile)
+                                            )
                                         }
                                     } finally {
-                                        credential.fill('\u0000')
+                                        passwordChars?.fill('\u0000')
                                     }
                                     val snapshot =
                                         withContext(Dispatchers.IO) { repository.snapshot() }
@@ -287,10 +292,12 @@ private fun UnlockScreen(
     busy: Boolean,
     error: String?,
     isRemote: Boolean,
-    onUnlock: (String) -> Unit,
+    onUnlock: (String, ByteArray?) -> Unit,
     onBack: () -> Unit
 ) {
     var password by remember { mutableStateOf("") }
+    var keyFileName by remember { mutableStateOf<String?>(null) }
+    var keyFileBytes by remember { mutableStateOf<ByteArray?>(null) }
     val focusRequester = remember { FocusRequester() }
 
     LaunchedEffect(Unit) {
@@ -318,6 +325,31 @@ private fun UnlockScreen(
             visualTransformation = PasswordVisualTransformation(),
             modifier = Modifier.width(360.dp).focusRequester(focusRequester)
         )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            TextButton(
+                onClick = {
+                    pickKeyFile()?.let { choice ->
+                        keyFileBytes?.fill(0)
+                        keyFileName = choice.name
+                        keyFileBytes = choice.bytes
+                    }
+                },
+                enabled = !busy
+            ) {
+                Text(keyFileName?.let { "密钥文件：$it" } ?: "选择密钥文件")
+            }
+            if (keyFileName != null) {
+                TextButton(
+                    onClick = {
+                        keyFileBytes?.fill(0)
+                        keyFileName = null
+                        keyFileBytes = null
+                    },
+                    enabled = !busy
+                ) { Text("移除") }
+            }
+        }
+
         if (error != null) {
             Spacer(Modifier.height(12.dp))
             Text(
@@ -330,8 +362,8 @@ private fun UnlockScreen(
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             TextButton(onClick = onBack, enabled = !busy) { Text("返回") }
             Button(
-                onClick = { onUnlock(password) },
-                enabled = !busy && password.isNotEmpty()
+                onClick = { onUnlock(password, keyFileBytes) },
+                enabled = !busy && (password.isNotEmpty() || keyFileBytes != null)
             ) {
                 if (busy) {
                     CircularProgressIndicator(

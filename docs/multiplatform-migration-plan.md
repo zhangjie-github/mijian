@@ -216,10 +216,18 @@ P1 实际修复内容：
   - 空闲 5 分钟自动锁定，并回到该库的解锁页（WebDAV 来源不必重新浏览目录）。活动跟踪用非 Compose State 的 `ActivityTracker`，避免鼠标移动触发重组。
   - `:platform-desktop` 新增 `SecretStore`：Windows 上用 DPAPI（JNA `Crypt32Util`）加密 WebDAV 密码后写入 `webdav.properties`；非 Windows 不落盘，界面提示需每次输入。
   - 新增 19 项测试：搜索 5 项、密码生成器 6 项、DPAPI 4 项、配置读写 4 项（含「不得明文保存密码」断言）。
+- 桌面端支持密钥文件解锁：
+  - 解锁页可选密钥文件，支持「密码 + 密钥文件」与「仅密钥文件」两种凭据；两者都为空时解锁按钮禁用。
+  - `:platform-desktop` 新增 `pickKeyFile`，返回 `KeyFileChoice`（自动清零缓冲）。
+  - 新增 3 项测试：组合解锁成功、纯密钥文件不足以解开双因子库、错误密钥文件被拒绝。
+- 补充字段保留测试（MVP 要求附件/TOTP 编辑不做但保存不能丢）：
+  - OTP 字段（`otp`）在编辑保存并重开后值不变。
+  - KP2A URL 字段（`KP2A_URL_1`）同样保留。
+  - 附件未加测试：`putAttachment` 需要构造 `BinaryData`/`BinaryCache`，成本较高；`applyDraft` 完全不触碰 `binaries`，风险低。
 
 验证结果：
 
-- `:core` 32 项、`:vault-kdbx` 9 项、`:platform-desktop` 11 项、`:database-core` 3 项全部通过；`:app:assembleDebug` 与 `:desktop-app:compileKotlin` 通过。
+- `:core` 32 项、`:vault-kdbx` 14 项、`:platform-desktop` 11 项、`:database-core` 3 项全部通过；`:app:assembleDebug` 与 `:desktop-app:compileKotlin` 通过。
 - 桌面应用在 Windows 上成功启动并渲染界面。
 - 用本地极简 WebDAV 服务（PROPFIND 207 / GET 200）确认协议链路可用。
 - 桌面端 GUI 的解锁与 WebDAV 点击交互未做自动化验证：应用窗口被宿主 IDE 遮挡，自动切换焦点会干扰其他应用，故停在渲染与协议层验证。
