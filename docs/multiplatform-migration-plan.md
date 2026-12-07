@@ -197,17 +197,22 @@ P1 实际修复内容：
   - `:core` 抽出平台无关的 `WebDavClient`（`kxml2` 的 `XmlPullParserFactory` 替代 `android.util.Xml`，去掉唯一 Android 依赖），Android 与桌面共用同一份实现。
   - 桌面端可配置服务器地址与账号、浏览远端目录、下载 `.kdbx` 后直接进入解锁。
   - WebDAV 密码暂不落盘（`WebDavSettingsStore` 只保存地址、路径与账号），待 DPAPI 存储落地后再持久化。
+- 桌面端支持编辑条目并保存回传：
+  - 记录数据库来源（本地 / WebDAV），WebDAV 来源在保存后自动上传，顶部显示同步结果。
+  - 详情页新增编辑表单，密码通过 `readPassword` 按需读取后填充。
+  - 顺带修复：新建条目此前只调用 `Group.addChildEntry`，没有登记 `entryIndexes`，导致新建后按 id 更新报「条目不存在」。改用 `Database.addEntryTo` / `removeEntryFrom` 同时维护分组树与索引。
+  - `EntryDraft.extraFields` 改为可空：`null` 表示部分更新时保留现有自定义字段，空列表才清空。
 
 验证结果：
 
-- `:core` 21 项（含 4 项 WebDAV：列目录、过滤非 kdbx、下载、目录不存在）、`:vault-kdbx` 4 项、`:database-core` 3 项全部通过；`:app:assembleDebug` 与 `:desktop-app:compileKotlin` 通过。
+- `:core` 21 项（含 4 项 WebDAV）、`:vault-kdbx` 6 项（含 WebDAV 编辑回传往返、部分更新不丢自定义字段）、`:database-core` 3 项全部通过；`:app:assembleDebug` 与 `:desktop-app:compileKotlin` 通过。
 - 桌面应用在 Windows 上成功启动并渲染界面。
 - 用本地极简 WebDAV 服务（PROPFIND 207 / GET 200）确认协议链路可用。
 - 桌面端 GUI 的解锁与 WebDAV 点击交互未做自动化验证：应用窗口被宿主 IDE 遮挡，自动切换焦点会干扰其他应用，故停在渲染与协议层验证。
 
 后续工作：
 
-- 桌面端增删改 UI（引擎已支持，只缺表单）。
+- 桌面端新建与删除条目的入口（编辑已完成）。
 - 桌面端剪贴板清理、空闲锁定、DPAPI 保存 WebDAV 密码。
 - `:crypto-api` 尚未抽出，`database-core` 仍直接依赖 `:crypto-bc`。
 

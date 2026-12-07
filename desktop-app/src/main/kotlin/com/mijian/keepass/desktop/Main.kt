@@ -15,6 +15,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
@@ -42,10 +44,13 @@ import androidx.compose.ui.window.Window
 import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberWindowState
 import com.mijian.keepass.core.vault.DatabaseRef
+import com.mijian.keepass.core.vault.EntryDraft
 import com.mijian.keepass.core.vault.EntryItem
 import com.mijian.keepass.core.vault.UnlockCredential
 import com.mijian.keepass.core.vault.VaultRepositoryImpl
 import com.mijian.keepass.core.vault.VaultSnapshot
+import com.mijian.keepass.core.webdav.WebDavClient
+import com.mijian.keepass.core.webdav.WebDavConfig
 import com.mijian.keepass.platform.desktop.DesktopPaths
 import com.mijian.keepass.platform.desktop.RecentFilesStore
 import com.mijian.keepass.platform.desktop.pickKdbxFile
@@ -55,24 +60,40 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 
+/**
+ * Where the open database came from. Remote sources are uploaded back after
+ * every save so the local working copy never silently diverges.
+ */
+private sealed interface VaultSource {
+    val file: File
+
+    data class Local(override val file: File) : VaultSource
+
+    data class Remote(
+        override val file: File,
+        val config: WebDavConfig
+    ) : VaultSource
+}
+
 private sealed interface Screen {
     data object Empty : Screen
     data object WebDav : Screen
-    data class Unlock(val file: File) : Screen
-    data class Unlocked(val snapshot: VaultSnapshot) : Screen
+    data class Unlock(val source: VaultSource) : Screen
+    data class Unlocked(val snapshot: VaultSnapshot, val source: VaultSource) : Screen
 }
 
 fun main(args: Array<String>) = application {
     val repository = remember {
         VaultRepositoryImpl(KdbxVaultEngine(DesktopPaths.cacheDir))
     }
+    val webDavClient = remember { WebDavClient() }
     val recents = remember { RecentFilesStore() }
     var screen by remember {
         mutableStateOf<Screen>(
             args.firstOrNull()
                 ?.let(::File)
                 ?.takeIf { it.isFile }
-                ?.let { Screen.Unlock(it) }
+                ?.let { Screen.Unlock(VaultSource.Local(it)) }
                 ?: Screen.Empty
         )
     }
@@ -80,9 +101,9 @@ fun main(args: Array<String>) = application {
     var error by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
 
-    fun open(file: File) {
+    fun open(source: VaultSource) {
         error = null
-        screen = Screen.Unlock(file)
+        screen = Screen.Unlock(source)
     }
 
     Window(
@@ -95,40 +116,50 @@ fun main(args: Array<String>) = application {
                 when (val current = screen) {
                     Screen.Empty -> EmptyScreen(
                         lastOpened = recents.lastOpened(),
-                        onOpen = { pickKdbxFile()?.let(::open) },
-                        onOpenLast = { recents.lastOpened()?.let(::open) },
+                        onOpen = { pickKdbxFile()?.let { open(VaultSource.Local(it)) } },
+                        onOpenLast = {
+                            recents.lastOpened()?.let { open(VaultSource.Local(it)) }
+                        },
                         onOpenWebDav = { screen = Screen.WebDav }
                     )
 
                     Screen.WebDav -> WebDavScreen(
                         onBack = { screen = Screen.Empty },
-                        onOpenFile = ::open
+                        onOpenFile = { file, config ->
+                            open(VaultSource.Remote(file, config))
+                        }
                     )
 
                     is Screen.Unlock -> UnlockScreen(
-                        file = current.file,
+                        file = current.source.file,
                         busy = busy,
                         error = error,
+                        isRemote = current.source is VaultSource.Remote,
                         onUnlock = { password ->
                             scope.launch {
                                 busy = true
                                 error = null
                                 try {
+                                    val file = current.source.file
                                     val ref = DatabaseRef(
-                                        id = current.file.name,
-                                        name = current.file.nameWithoutExtension,
-                                        filePath = current.file.absolutePath
+                                        id = file.name,
+                                        name = file.nameWithoutExtension,
+                                        filePath = file.absolutePath
                                     )
-                                    withContext(Dispatchers.IO) {
-                                        repository.unlock(
-                                            ref,
-                                            UnlockCredential(password.toCharArray())
-                                        )
+                                    val credential = password.toCharArray()
+                                    try {
+                                        withContext(Dispatchers.IO) {
+                                            repository.unlock(ref, UnlockCredential(credential))
+                                        }
+                                    } finally {
+                                        credential.fill('\u0000')
                                     }
                                     val snapshot =
                                         withContext(Dispatchers.IO) { repository.snapshot() }
-                                    recents.remember(current.file)
-                                    screen = Screen.Unlocked(snapshot)
+                                    if (current.source is VaultSource.Local) {
+                                        recents.remember(file)
+                                    }
+                                    screen = Screen.Unlocked(snapshot, current.source)
                                 } catch (t: Throwable) {
                                     error = t.message ?: "解锁失败"
                                 } finally {
@@ -141,14 +172,19 @@ fun main(args: Array<String>) = application {
 
                     is Screen.Unlocked -> VaultScreen(
                         snapshot = current.snapshot,
+                        source = current.source,
                         repository = repository,
+                        webDavClient = webDavClient,
+                        onSnapshotChange = { updated ->
+                            screen = Screen.Unlocked(updated, current.source)
+                        },
                         onLock = {
                             scope.launch {
                                 withContext(Dispatchers.IO) { repository.lock() }
                                 screen = Screen.Empty
                             }
                         },
-                        onOpenOther = { pickKdbxFile()?.let(::open) }
+                        onOpenOther = { pickKdbxFile()?.let { open(VaultSource.Local(it)) } }
                     )
                 }
             }
@@ -186,6 +222,7 @@ private fun UnlockScreen(
     file: File,
     busy: Boolean,
     error: String?,
+    isRemote: Boolean,
     onUnlock: (String) -> Unit,
     onBack: () -> Unit
 ) {
@@ -203,7 +240,10 @@ private fun UnlockScreen(
     ) {
         Text(file.nameWithoutExtension, style = MaterialTheme.typography.headlineSmall)
         Spacer(Modifier.height(4.dp))
-        Text("输入主密码解锁密码库", style = MaterialTheme.typography.bodySmall)
+        Text(
+            if (isRemote) "来自 WebDAV · 输入主密码解锁密码库" else "输入主密码解锁密码库",
+            style = MaterialTheme.typography.bodySmall
+        )
         Spacer(Modifier.height(24.dp))
         OutlinedTextField(
             value = password,
@@ -247,17 +287,57 @@ private fun UnlockScreen(
 @Composable
 private fun VaultScreen(
     snapshot: VaultSnapshot,
+    source: VaultSource,
     repository: VaultRepositoryImpl,
+    webDavClient: WebDavClient,
+    onSnapshotChange: (VaultSnapshot) -> Unit,
     onLock: () -> Unit,
     onOpenOther: () -> Unit
 ) {
     var selectedGroupId by remember { mutableStateOf<String?>(null) }
     var selectedEntryId by remember { mutableStateOf<String?>(null) }
+    var editingEntryId by remember { mutableStateOf<String?>(null) }
+    var syncStatus by remember { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
 
     val entries = remember(snapshot, selectedGroupId) {
         snapshot.entriesInGroup(selectedGroupId)
     }
     val selected = entries.firstOrNull { it.id == selectedEntryId }
+
+    val editing = editingEntryId?.let { id ->
+        snapshot.entries.firstOrNull { it.id == id }
+    }
+
+    if (editing != null) {
+        EditEntryScreen(
+            entry = editing,
+            repository = repository,
+            isRemote = source is VaultSource.Remote,
+            onCancel = { editingEntryId = null },
+            onSaved = {
+                editingEntryId = null
+                scope.launch {
+                    val updated = withContext(Dispatchers.IO) { repository.snapshot() }
+                    onSnapshotChange(updated)
+                    if (source is VaultSource.Remote) {
+                        syncStatus = "正在上传…"
+                        syncStatus = runCatching {
+                            withContext(Dispatchers.IO) {
+                                webDavClient.upload(source.config, source.file)
+                            }
+                        }.fold(
+                            onSuccess = { "已保存并同步到 WebDAV" },
+                            onFailure = { "已保存到本地，上传失败：${it.message}" }
+                        )
+                    } else {
+                        syncStatus = "已保存到本地"
+                    }
+                }
+            }
+        )
+        return
+    }
 
     Column(Modifier.fillMaxSize()) {
         Row(
@@ -270,6 +350,19 @@ private fun VaultScreen(
                 "已解锁 · ${snapshot.entries.size} 个条目",
                 style = MaterialTheme.typography.bodySmall
             )
+            Spacer(Modifier.width(10.dp))
+            Text(
+                when (source) {
+                    is VaultSource.Local -> "本地"
+                    is VaultSource.Remote -> "WebDAV"
+                },
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.primary
+            )
+            syncStatus?.let {
+                Spacer(Modifier.width(10.dp))
+                Text(it, style = MaterialTheme.typography.labelSmall)
+            }
             Spacer(Modifier.weight(1f))
             TextButton(onClick = onOpenOther) { Text("打开其他数据库") }
             Spacer(Modifier.width(6.dp))
@@ -284,7 +377,151 @@ private fun VaultScreen(
             Separator()
             EntryPane(entries, selected?.id) { selectedEntryId = it }
             Separator()
-            DetailPane(selected, repository, Modifier.weight(1f))
+            DetailPane(
+                entry = selected,
+                repository = repository,
+                modifier = Modifier.weight(1f),
+                onEdit = { entry -> editingEntryId = entry.id }
+            )
+        }
+    }
+}
+
+@Composable
+private fun EditEntryScreen(
+    entry: EntryItem,
+    repository: VaultRepositoryImpl,
+    isRemote: Boolean,
+    onCancel: () -> Unit,
+    onSaved: () -> Unit
+) {
+    var title by remember(entry.id) { mutableStateOf(entry.title) }
+    var username by remember(entry.id) { mutableStateOf(entry.username) }
+    var password by remember(entry.id) { mutableStateOf("") }
+    var url by remember(entry.id) { mutableStateOf(entry.url) }
+    var notes by remember(entry.id) { mutableStateOf(entry.notes) }
+    var loadingPassword by remember(entry.id) { mutableStateOf(true) }
+    var saving by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
+
+    LaunchedEffect(entry.id) {
+        val chars = withContext(Dispatchers.IO) { repository.readPassword(entry.id) }
+        password = chars?.let {
+            val text = it.concatToString()
+            it.fill('\u0000')
+            text
+        }.orEmpty()
+        loadingPassword = false
+    }
+
+    Column(Modifier.fillMaxSize().padding(24.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            TextButton(onClick = onCancel, enabled = !saving) { Text("← 取消") }
+            Spacer(Modifier.width(8.dp))
+            Text("编辑条目", style = MaterialTheme.typography.titleMedium)
+            Spacer(Modifier.weight(1f))
+            Text(
+                if (isRemote) "保存后会同步到 WebDAV" else "保存到本地数据库",
+                style = MaterialTheme.typography.labelSmall
+            )
+        }
+        Spacer(Modifier.height(16.dp))
+
+        Column(
+            Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            OutlinedTextField(
+                value = title,
+                onValueChange = { title = it },
+                label = { Text("标题") },
+                singleLine = true,
+                enabled = !saving,
+                modifier = Modifier.fillMaxWidth()
+            )
+            OutlinedTextField(
+                value = username,
+                onValueChange = { username = it },
+                label = { Text("用户名") },
+                singleLine = true,
+                enabled = !saving,
+                modifier = Modifier.fillMaxWidth()
+            )
+            OutlinedTextField(
+                value = password,
+                onValueChange = { password = it },
+                label = { Text(if (loadingPassword) "密码（读取中…）" else "密码") },
+                singleLine = true,
+                enabled = !saving && !loadingPassword,
+                visualTransformation = PasswordVisualTransformation(),
+                modifier = Modifier.fillMaxWidth()
+            )
+            OutlinedTextField(
+                value = url,
+                onValueChange = { url = it },
+                label = { Text("网址") },
+                singleLine = true,
+                enabled = !saving,
+                modifier = Modifier.fillMaxWidth()
+            )
+            OutlinedTextField(
+                value = notes,
+                onValueChange = { notes = it },
+                label = { Text("备注") },
+                enabled = !saving,
+                minLines = 3,
+                modifier = Modifier.fillMaxWidth()
+            )
+            Text(
+                "自定义字段保持原样，不会因本次编辑丢失。",
+                style = MaterialTheme.typography.labelSmall
+            )
+        }
+
+        error?.let {
+            Spacer(Modifier.height(8.dp))
+            Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+        }
+
+        Spacer(Modifier.height(16.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            TextButton(onClick = onCancel, enabled = !saving) { Text("取消") }
+            Button(
+                onClick = {
+                    if (loadingPassword) return@Button
+                    scope.launch {
+                        saving = true
+                        error = null
+                        val pwd = password.toCharArray()
+                        try {
+                            val draft = EntryDraft(
+                                groupId = null,
+                                title = title,
+                                username = username,
+                                password = pwd,
+                                url = url,
+                                notes = notes,
+                                standardIconId = null,
+                                // null keeps the existing custom fields untouched.
+                                extraFields = null
+                            )
+                            withContext(Dispatchers.IO) {
+                                repository.updateEntry(entry.id, draft)
+                            }
+                            onSaved()
+                        } catch (t: Throwable) {
+                            error = t.message ?: "保存失败"
+                        } finally {
+                            pwd.fill('\u0000')
+                            saving = false
+                        }
+                    }
+                },
+                enabled = !saving && !loadingPassword && title.isNotBlank()
+            ) {
+                Text(if (saving) "保存中…" else "保存")
+            }
         }
     }
 }
@@ -390,7 +627,8 @@ private fun EntryPane(
 private fun DetailPane(
     entry: EntryItem?,
     repository: VaultRepositoryImpl,
-    modifier: Modifier
+    modifier: Modifier,
+    onEdit: (EntryItem) -> Unit
 ) {
     if (entry == null) {
         Box(modifier.fillMaxHeight(), contentAlignment = Alignment.Center) {
@@ -403,10 +641,14 @@ private fun DetailPane(
     val scope = rememberCoroutineScope()
 
     Column(modifier.fillMaxHeight().padding(24.dp)) {
-        Text(
-            entry.title.ifBlank { "(无标题)" },
-            style = MaterialTheme.typography.headlineSmall
-        )
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                entry.title.ifBlank { "(无标题)" },
+                style = MaterialTheme.typography.headlineSmall,
+                modifier = Modifier.weight(1f)
+            )
+            TextButton(onClick = { onEdit(entry) }) { Text("编辑") }
+        }
         if (entry.isExpired) {
             Text(
                 "已过期",
@@ -461,7 +703,10 @@ private fun DetailPane(
 
         if (entry.tags.isNotEmpty()) {
             Spacer(Modifier.height(20.dp))
-            Text("标签：${entry.tags.joinToString(", ")}", style = MaterialTheme.typography.bodySmall)
+            Text(
+                "标签：${entry.tags.joinToString(", ")}",
+                style = MaterialTheme.typography.bodySmall
+            )
         }
     }
 }

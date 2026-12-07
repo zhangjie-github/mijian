@@ -43,7 +43,7 @@ import java.io.File
 @Composable
 fun WebDavScreen(
     onBack: () -> Unit,
-    onOpenFile: (File) -> Unit
+    onOpenFile: (File, WebDavConfig) -> Unit
 ) {
     val client = remember { WebDavClient() }
     val store = remember { WebDavSettingsStore() }
@@ -94,7 +94,7 @@ fun WebDavScreen(
                     entry.name
                 )
                 withContext(Dispatchers.IO) { client.download(config, target) }
-                onOpenFile(target)
+                onOpenFile(target, config)
             } catch (t: Throwable) {
                 error = t.message ?: "下载失败"
             } finally {
