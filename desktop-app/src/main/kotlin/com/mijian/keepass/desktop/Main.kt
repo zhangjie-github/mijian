@@ -54,11 +54,13 @@ import com.mijian.keepass.core.vault.VaultRepositoryImpl
 import com.mijian.keepass.core.vault.VaultSnapshot
 import com.mijian.keepass.core.webdav.WebDavClient
 import com.mijian.keepass.core.webdav.WebDavConfig
+import com.mijian.keepass.platform.desktop.ClipboardService
 import com.mijian.keepass.platform.desktop.DesktopPaths
 import com.mijian.keepass.platform.desktop.RecentFilesStore
 import com.mijian.keepass.platform.desktop.pickKdbxFile
 import com.mijian.keepass.vault.kdbx.KdbxVaultEngine
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -90,6 +92,7 @@ fun main(args: Array<String>) = application {
         VaultRepositoryImpl(KdbxVaultEngine(DesktopPaths.cacheDir))
     }
     val webDavClient = remember { WebDavClient() }
+    val clipboard = remember { ClipboardService() }
     val recents = remember { RecentFilesStore() }
     var screen by remember {
         mutableStateOf<Screen>(
@@ -178,6 +181,7 @@ fun main(args: Array<String>) = application {
                         source = current.source,
                         repository = repository,
                         webDavClient = webDavClient,
+                        clipboard = clipboard,
                         onSnapshotChange = { updated ->
                             screen = Screen.Unlocked(updated, current.source)
                         },
@@ -293,6 +297,7 @@ private fun VaultScreen(
     source: VaultSource,
     repository: VaultRepositoryImpl,
     webDavClient: WebDavClient,
+    clipboard: ClipboardService,
     onSnapshotChange: (VaultSnapshot) -> Unit,
     onLock: () -> Unit,
     onOpenOther: () -> Unit
@@ -411,6 +416,7 @@ private fun VaultScreen(
             DetailPane(
                 entry = selected,
                 repository = repository,
+                clipboard = clipboard,
                 modifier = Modifier.weight(1f),
                 onEdit = { entry -> editingEntryId = entry.id },
                 onDelete = { entry ->
@@ -738,6 +744,7 @@ private fun EntryPane(
 private fun DetailPane(
     entry: EntryItem?,
     repository: VaultRepositoryImpl,
+    clipboard: ClipboardService,
     modifier: Modifier,
     onEdit: (EntryItem) -> Unit,
     onDelete: (EntryItem) -> Unit
@@ -751,7 +758,15 @@ private fun DetailPane(
 
     var password by remember(entry.id) { mutableStateOf<String?>(null) }
     var confirmDelete by remember(entry.id) { mutableStateOf(false) }
+    var copiedHint by remember(entry.id) { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
+
+    LaunchedEffect(copiedHint) {
+        if (copiedHint != null) {
+            delay(1500)
+            copiedHint = null
+        }
+    }
 
     if (confirmDelete) {
         AlertDialog(
@@ -791,7 +806,18 @@ private fun DetailPane(
         }
         Spacer(Modifier.height(20.dp))
 
-        DetailRow("用户名", entry.username.ifBlank { "—" })
+        DetailRow(
+            label = "用户名",
+            value = entry.username.ifBlank { "—" },
+            onCopy = if (entry.username.isNotBlank()) {
+                {
+                    clipboard.copySensitive(entry.username)
+                    copiedHint = "已复制用户名"
+                }
+            } else {
+                null
+            }
+        )
         Spacer(Modifier.height(12.dp))
 
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -822,10 +848,43 @@ private fun DetailPane(
                     }
                 }
             }) { Text(if (password == null) "显示" else "隐藏") }
+            TextButton(onClick = {
+                scope.launch {
+                    val chars = withContext(Dispatchers.IO) {
+                        repository.readPassword(entry.id)
+                    }
+                    if (chars != null) {
+                        val text = chars.concatToString()
+                        chars.fill('\u0000')
+                        clipboard.copySensitive(text)
+                        copiedHint = "已复制密码，30 秒后自动清除"
+                    }
+                }
+            }) { Text("复制") }
+        }
+
+        copiedHint?.let {
+            Spacer(Modifier.height(4.dp))
+            Text(
+                it,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.primary
+            )
         }
 
         Spacer(Modifier.height(12.dp))
-        DetailRow("网址", entry.url.ifBlank { "—" })
+        DetailRow(
+            label = "网址",
+            value = entry.url.ifBlank { "—" },
+            onCopy = if (entry.url.isNotBlank()) {
+                {
+                    clipboard.copySensitive(entry.url)
+                    copiedHint = "已复制网址"
+                }
+            } else {
+                null
+            }
+        )
 
         if (entry.notes.isNotBlank()) {
             Spacer(Modifier.height(20.dp))
@@ -845,13 +904,24 @@ private fun DetailPane(
 }
 
 @Composable
-private fun DetailRow(label: String, value: String) {
+private fun DetailRow(
+    label: String,
+    value: String,
+    onCopy: (() -> Unit)? = null
+) {
     Row(verticalAlignment = Alignment.CenterVertically) {
         Text(
             label,
             modifier = Modifier.width(72.dp),
             style = MaterialTheme.typography.labelMedium
         )
-        Text(value, style = MaterialTheme.typography.bodyMedium)
+        Text(
+            value,
+            style = MaterialTheme.typography.bodyMedium,
+            modifier = Modifier.weight(1f)
+        )
+        if (onCopy != null) {
+            TextButton(onClick = onCopy) { Text("复制") }
+        }
     }
 }
