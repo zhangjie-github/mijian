@@ -19,7 +19,6 @@ dependencies {
     implementation("commons-io:commons-io:2.20.0")
     implementation("commons-codec:commons-codec:1.17.1")
     implementation("net.sf.kxml:kxml2:2.3.0")
-    implementation("xmlpull:xmlpull:1.1.3.1")
 
     testImplementation(project(":crypto-spike"))
     testImplementation(kotlin("test-junit5"))

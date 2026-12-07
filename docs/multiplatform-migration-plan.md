@@ -167,6 +167,13 @@ P1 实际修复内容：
 - `:core` 单元测试扩展到 17 个，新增快照、创建/更新/删除的保存失败回滚、锁定后拒绝访问等覆盖。
 - 模拟器端到端验证：更新条目、新建 `CORE-CREATE-TEST`、删除该条目均写回 1.5 MB 测试库；pykeepass 读出条目数 18 → 19 → 18，1.5 MB 附件保持完整，`.bak` 正常生成。
 - 模拟器验证状态驱动：解锁测试库后按 Home 再返回，界面回到该库解锁页，确认进程级后台锁定与共享 `VaultState` 同步生效。
+- Android 生产依赖从 `:database` 切换到 `:database-core`：
+  - `:app` 改为依赖 `:database-core`，11 个 `com.kunzisoft.*` 引用零改动即编译通过；`loadData` / `saveData` / `clearAndClose` 签名完全一致。
+  - 移除 `database-core` 中冗余的 `xmlpull:xmlpull:1.1.3.1`：`kxml2:2.3.0` 已内置 `org.xmlpull.v1.*` 四个类，两者同时进入 APK 会触发 `checkDebugDuplicateClasses`。
+  - `:crypto`、`:database` 退出 Android 生产依赖链，APK 不再打包 JNI `.so`；加密改由 `:crypto-bc`（Bouncy Castle）承担。
+  - 模拟器端到端验证：解锁 `kdbx4-argon2id`（Argon2id + AES）、新建 `RT-SWITCH-TEST`、保存生成 `.bak`，拉回文件用 `crypto-spike` 独立解码确认新条目存在。
+  - `:core` 17 项测试、`:database-core` 3 项（覆盖 9 个 fixture）、`:app:assembleDebug` 全部通过。
+  - KDBX 缺陷从此只需在 `database-core` 修复一处，不再双向回移。
 
 后续工作：
 
