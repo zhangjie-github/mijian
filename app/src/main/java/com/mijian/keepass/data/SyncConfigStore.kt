@@ -1,6 +1,7 @@
 package com.mijian.keepass.data
 
 import android.content.Context
+import com.mijian.keepass.core.webdav.WebDavConfig
 
 /**
  * 按数据库保存 WebDAV 配置，密码使用 Keystore 加密。

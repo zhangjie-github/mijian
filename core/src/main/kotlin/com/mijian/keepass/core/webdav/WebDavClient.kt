@@ -1,6 +1,5 @@
-package com.mijian.keepass.data
+package com.mijian.keepass.core.webdav
 
-import android.util.Xml
 import okhttp3.Credentials
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
@@ -11,6 +10,7 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.asRequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.xmlpull.v1.XmlPullParser
+import org.xmlpull.v1.XmlPullParserFactory
 import java.io.File
 import java.io.IOException
 import java.io.InputStream
@@ -18,6 +18,26 @@ import java.net.URI
 import java.net.URLDecoder
 import java.util.Locale
 import java.util.concurrent.TimeUnit
+
+/**
+ * WebDAV 连接配置。
+ */
+data class WebDavConfig(
+    val serverUrl: String,
+    val remotePath: String,
+    val username: String,
+    val password: String
+) {
+    val fullUrl: String
+        get() {
+            val base = serverUrl.trim().trimEnd('/')
+            val path = remotePath.trim().trimStart('/')
+            return if (path.isEmpty()) base else "$base/$path"
+        }
+
+    fun isValid(): Boolean =
+        serverUrl.startsWith("http://") || serverUrl.startsWith("https://")
+}
 
 data class RemoteFileInfo(
     val exists: Boolean,
@@ -34,6 +54,8 @@ data class RemoteEntry(
 
 /**
  * 极简 WebDAV 客户端：支持 PROPFIND 浏览目录，以及 HEAD / GET / PUT 同步文件。
+ *
+ * 纯 JVM 实现，Android 与桌面端共用同一份代码。
  */
 class WebDavClient {
 
@@ -149,7 +171,10 @@ class WebDavClient {
         serverUrl: String,
         currentPath: String
     ): List<RemoteEntry> {
-        val parser = Xml.newPullParser()
+        val factory = XmlPullParserFactory.newInstance().apply {
+            isNamespaceAware = false
+        }
+        val parser = factory.newPullParser()
         parser.setFeature(XmlPullParser.FEATURE_PROCESS_NAMESPACES, false)
         parser.setInput(input, null)
 

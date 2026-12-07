@@ -66,7 +66,7 @@ import com.mijian.keepass.BuildConfig
 import com.mijian.keepass.SyncMode
 import com.mijian.keepass.data.BiometricCredentialStore
 import com.mijian.keepass.data.VaultRepository
-import com.mijian.keepass.data.WebDavConfig
+import com.mijian.keepass.core.webdav.WebDavConfig
 import com.mijian.keepass.ui.components.MainBottomBar
 import com.mijian.keepass.ui.components.MijianCard
 import com.mijian.keepass.ui.components.SectionHeader

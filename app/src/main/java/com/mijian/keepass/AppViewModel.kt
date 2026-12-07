@@ -20,8 +20,8 @@ import com.mijian.keepass.data.DatabaseStore
 import com.mijian.keepass.vault.kdbx.ExtraFields
 import com.mijian.keepass.data.SyncConfigStore
 import com.mijian.keepass.data.VaultRepository
-import com.mijian.keepass.data.WebDavClient
-import com.mijian.keepass.data.WebDavConfig
+import com.mijian.keepass.core.webdav.WebDavClient
+import com.mijian.keepass.core.webdav.WebDavConfig
 import com.mijian.keepass.core.io.AtomicFileWriter
 import com.mijian.keepass.core.vault.EntryDraft
 import com.mijian.keepass.core.vault.FieldDraft

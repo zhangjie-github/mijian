@@ -13,23 +13,3 @@ data class DatabaseRecord(
 ) {
     val file: File get() = File(filePath)
 }
-
-/**
- * WebDAV 同步配置。
- */
-data class WebDavConfig(
-    val serverUrl: String,
-    val remotePath: String,
-    val username: String,
-    val password: String
-) {
-    val fullUrl: String
-        get() {
-            val base = serverUrl.trim().trimEnd('/')
-            val path = remotePath.trim().trimStart('/')
-            return if (path.isEmpty()) base else "$base/$path"
-        }
-
-    fun isValid(): Boolean =
-        serverUrl.startsWith("http://") || serverUrl.startsWith("https://")
-}

@@ -66,9 +66,9 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.mijian.keepass.AppViewModel
-import com.mijian.keepass.data.RemoteEntry
-import com.mijian.keepass.data.WebDavClient
-import com.mijian.keepass.data.WebDavConfig
+import com.mijian.keepass.core.webdav.RemoteEntry
+import com.mijian.keepass.core.webdav.WebDavClient
+import com.mijian.keepass.core.webdav.WebDavConfig
 import com.mijian.keepass.ui.components.EmptyState
 import com.mijian.keepass.ui.components.GradientButton
 import com.mijian.keepass.ui.components.IconCircleButton
