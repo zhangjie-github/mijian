@@ -227,8 +227,33 @@ P1 实际修复内容：
 后续工作：
 
 - 桌面端条目/分组排序与分组管理（创建、重命名、移动）。
-- 桌面端打包分发（`nativeDistributions` 已配置 MSI 目标，未实测产物）。
 - `:crypto-api` 尚未抽出，`database-core` 仍直接依赖 `:crypto-bc`。
+
+### 2.6 Windows 打包
+
+产物（都在 `build/` 下，不入库）：
+
+| 产物 | 路径 | 大小 |
+|---|---|---|
+| 安装包 | `desktop-app/build/dist-msi/MijianKeepass-1.0.0.msi` | 62 MB |
+| 便携版 | `desktop-app/build/dist-portable/MijianKeepass-1.0.0-windows-x64.zip` | 70 MB |
+| 未压缩镜像 | `desktop-app/build/compose/binaries/main/app/MijianKeepass/` | 137 MB |
+
+便携版解压后直接运行 `MijianKeepass.exe`，已实测能启动（窗口正常、`Responding=True`）。
+
+标准流程 `./gradlew :desktop-app:packageMsi` 在本机跑不通，两个坑：
+
+1. **WiX 下载超时**：`:downloadWix` 从 GitHub 拉 `wix311-binaries.zip`，国内网络不通。
+   解决：用代理下载后放到 `D:\dev\repo\gradle\compose-jb\wix311.zip`，
+   再执行 `./gradlew :desktop-app:createDistributable -x downloadWix`，
+   `:unzipWix` 会解压到 `build/wix311/`。
+2. **light.exe 的 ICE 校验失败**：jpackage 调 `light.exe` 时执行 ICE 动作，需要
+   Windows Installer 服务，沙箱内返回 `LGHT0216 / 0x643`。解决：对 jpackage 保留的
+   `.tmp-jp2/wixobj` 手动执行 `light.exe -sval ...`，跳过 ICE 校验即可生成 MSI。
+   `-sval` 只关闭安装包质量检查，不影响安装与运行。
+
+MSI 尚未做真实安装验证（Windows Installer 服务在当前环境不可访问），
+建议在普通桌面会话里双击装一次再对外分发。
 
 ---
 
