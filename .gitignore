@@ -24,3 +24,7 @@ captures/
 
 # Local verification screenshots and scratch databases
 .screenshots/
+
+# Packaging scratch directories
+.tmp-msi-input/
+.tmp-jp-msi/

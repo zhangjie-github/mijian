@@ -266,6 +266,29 @@ MSI 尚未做真实安装验证（Windows Installer 服务在当前环境不可�
 注意 `runtime/bin` 下**没有** `java.exe`，因为 Compose 用 `--strip-native-commands`
 让 jlink 省掉 launcher，JVM 由 exe 通过 `bin/server/jvm.dll` 直接加载，这是正常的。
 
+### 2.7 MSI 打包脚本
+
+`./gradlew :desktop-app:packageMsi` 在本机跑不通（见 2.6 的两个坑），改用脚本：
+
+```bash
+./gradlew :desktop-app:createDistributable -x downloadWix
+bash scripts/package-windows.sh
+```
+
+脚本解决的第一个问题是**手工 jpackage 极易漏文件**：
+
+- `--input` 必须指向**整个 app 目录**，不能只放 jar。只放 jar 会漏掉
+  `skiko-windows-x64.dll`（约 23 MB）、`icudtl.dat`、`resources/`，
+  装出来的程序启动即报 `Failed to launch JVM`。
+- 必须显式传 Compose 需要的三个 JVM 参数，否则 Skiko 找不到 native 库：
+  `-Dskiko.library.path=$APPDIR`、`-Dcompose.application.resources.dir=$APPDIR/resources`、
+  `-Dcompose.application.configure.swing.globals=true`。
+- 传 `--win-upgrade-uuid`，与 `build.gradle.kts` 的 `upgradeUuid` 保持一致，
+  否则每次打出来的 MSI 无法覆盖升级。
+
+判断 MSI 是否完整：完整包约 **72 MB / 208 个文件**（解压后 142 MB）；
+只含 jar 的错误版本只有 62 MB / 205 个文件。
+
 ---
 
 ## 3. 总体架构
