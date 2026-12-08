@@ -98,7 +98,31 @@ class KdbxVaultEngine(
         }
 
         active.database.rootGroup?.let { visit(it) }
-        return VaultSnapshot(groups = groups, entries = entries)
+        return VaultSnapshot(
+            groups = groups,
+            entries = entries,
+            customIcons = collectCustomIcons(active.database)
+        )
+    }
+
+    /**
+     * Custom icons live in the database icon pool as raw image bytes (usually
+     * PNG). Copying them into the snapshot keeps the UI free of database
+     * handles, and the pool is small enough that this stays cheap.
+     */
+    private fun collectCustomIcons(database: Database): Map<String, ByteArray> {
+        val result = LinkedHashMap<String, ByteArray>()
+        runCatching {
+            database.doForEachCustomIcons { icon, binary ->
+                val bytes = runCatching {
+                    binary.getUnGzipInputDataStream(database.binaryCache).use { it.readBytes() }
+                }.getOrNull()
+                if (bytes != null && bytes.isNotEmpty()) {
+                    result[icon.uuid.toString()] = bytes
+                }
+            }
+        }
+        return result
     }
 
     override fun createEntry(

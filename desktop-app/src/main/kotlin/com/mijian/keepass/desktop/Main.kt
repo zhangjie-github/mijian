@@ -1,5 +1,6 @@
 package com.mijian.keepass.desktop
 
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -34,12 +35,15 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -50,9 +54,11 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toComposeImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -84,6 +90,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import kotlin.math.roundToInt
 
 /**
  * Where the open database came from. Remote sources are uploaded back after
@@ -651,6 +658,7 @@ private fun VaultScreen(
             entries = entries,
             selectedId = selected?.id,
             query = searchQuery,
+            customIcons = snapshot.customIcons,
             onQueryChange = { searchQuery = it },
             onSelect = { selectedEntryId = it },
             onCreate = { creatingEntry = true }
@@ -660,6 +668,7 @@ private fun VaultScreen(
             entry = selected,
             repository = repository,
             clipboard = clipboard,
+            customIcons = snapshot.customIcons,
             modifier = Modifier.weight(1f),
             onEdit = { entry -> editingEntryId = entry.id },
             onDelete = { entry ->
@@ -847,6 +856,7 @@ private fun EntryListPane(
     entries: List<EntryItem>,
     selectedId: String?,
     query: String,
+    customIcons: Map<String, ByteArray>,
     onQueryChange: (String) -> Unit,
     onSelect: (String) -> Unit,
     onCreate: () -> Unit
@@ -911,6 +921,7 @@ private fun EntryListPane(
                 EntryRow(
                     entry = entry,
                     selected = entry.id == selectedId,
+                    customIcons = customIcons,
                     onClick = { onSelect(entry.id) }
                 )
             }
@@ -922,6 +933,7 @@ private fun EntryListPane(
 private fun EntryRow(
     entry: EntryItem,
     selected: Boolean,
+    customIcons: Map<String, ByteArray>,
     onClick: () -> Unit
 ) {
     Row(
@@ -937,7 +949,8 @@ private fun EntryRow(
         EntryBadge(
             entry = entry,
             background = if (selected) MijianColors.Surface else MijianColors.IconTile,
-            size = 34
+            size = 34,
+            customIcons = customIcons
         )
         Spacer(Modifier.width(10.dp))
         Column(Modifier.weight(1f)) {
@@ -969,9 +982,18 @@ private fun EntryRow(
 private fun EntryBadge(
     entry: EntryItem,
     background: Color,
-    size: Int
+    size: Int,
+    customIcons: Map<String, ByteArray>
 ) {
-    val vector = entryIconVector(entry.standardIconId)
+    val customBytes = entry.customIconId?.let { customIcons[it] }
+    val customBitmap = remember(entry.customIconId, customBytes) {
+        customBytes?.let { bytes ->
+            runCatching {
+                org.jetbrains.skia.Image.makeFromEncoded(bytes).toComposeImageBitmap()
+            }.getOrNull()
+        }
+    }
+
     Box(
         modifier = Modifier
             .size(size.dp)
@@ -979,20 +1001,33 @@ private fun EntryBadge(
             .background(background),
         contentAlignment = Alignment.Center
     ) {
-        if (vector != null) {
-            Icon(
-                vector,
+        when {
+            // A custom icon always wins: the user picked it deliberately.
+            customBitmap != null -> Image(
+                bitmap = customBitmap,
                 contentDescription = null,
-                tint = MijianColors.Accent,
-                modifier = Modifier.size((size * 0.52f).dp)
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
             )
-        } else {
-            Text(
-                entry.title.trim().take(1).uppercase().ifBlank { "?" },
-                fontSize = (size * 0.42f).sp,
-                fontWeight = FontWeight.SemiBold,
-                color = MijianColors.Accent
-            )
+
+            else -> {
+                val vector = entryIconVector(entry.standardIconId)
+                if (vector != null) {
+                    Icon(
+                        vector,
+                        contentDescription = null,
+                        tint = MijianColors.Accent,
+                        modifier = Modifier.size((size * 0.52f).dp)
+                    )
+                } else {
+                    Text(
+                        entry.title.trim().take(1).uppercase().ifBlank { "?" },
+                        fontSize = (size * 0.42f).sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MijianColors.Accent
+                    )
+                }
+            }
         }
     }
 }
@@ -1023,6 +1058,7 @@ private fun DetailPane(
     entry: EntryItem?,
     repository: VaultRepositoryImpl,
     clipboard: ClipboardService,
+    customIcons: Map<String, ByteArray>,
     modifier: Modifier,
     onEdit: (EntryItem) -> Unit,
     onDelete: (EntryItem) -> Unit
@@ -1082,7 +1118,8 @@ private fun DetailPane(
             EntryBadge(
                 entry = entry,
                 background = MijianColors.Surface,
-                size = 44
+                size = 44,
+                customIcons = customIcons
             )
             Spacer(Modifier.width(14.dp))
             Column(Modifier.weight(1f)) {
@@ -1350,6 +1387,7 @@ private fun EntryFormScreen(
     var saving by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var groupMenuOpen by remember { mutableStateOf(false) }
+    var showGenerator by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
 
     LaunchedEffect(entry?.id) {
@@ -1365,6 +1403,16 @@ private fun EntryFormScreen(
             text
         }.orEmpty()
         loadingPassword = false
+    }
+
+    if (showGenerator) {
+        PasswordGeneratorDialog(
+            onDismiss = { showGenerator = false },
+            onUse = { generated ->
+                password = generated
+                showGenerator = false
+            }
+        )
     }
 
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
@@ -1447,7 +1495,7 @@ private fun EntryFormScreen(
                             )
                             Spacer(Modifier.width(8.dp))
                             TextButton(
-                                onClick = { password = PasswordGenerator.generate() },
+                                onClick = { showGenerator = true },
                                 enabled = !saving && !loadingPassword,
                                 shape = RoundedCornerShape(MijianDimens.Control)
                             ) { Text("生成", fontSize = 13.sp) }
@@ -1596,6 +1644,140 @@ private fun EntryFormScreen(
             }
             Spacer(Modifier.height(8.dp))
         }
+    }
+}
+
+/**
+ * Configurable generator, mirroring the Android sheet: preview with a reroll,
+ * live strength/entropy, length slider and per-class toggles.
+ */
+@Composable
+private fun PasswordGeneratorDialog(
+    onDismiss: () -> Unit,
+    onUse: (String) -> Unit
+) {
+    var options by remember { mutableStateOf(PasswordGenerator.Options()) }
+    var seed by remember { mutableIntStateOf(0) }
+    val password = remember(options, seed) { PasswordGenerator.generate(options) }
+    val strength = PasswordGenerator.strengthLabel(options)
+    val entropy = PasswordGenerator.entropyBits(options).roundToInt()
+    val progress = PasswordGenerator.strengthProgress(options)
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("生成密码", fontSize = 17.sp, fontWeight = FontWeight.SemiBold) },
+        text = {
+            Column(
+                Modifier.width(400.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    Modifier.fillMaxWidth()
+                        .clip(RoundedCornerShape(MijianDimens.Control))
+                        .background(MijianColors.Background)
+                        .padding(start = 12.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        password,
+                        fontSize = 12.5.sp,
+                        fontFamily = FontFamily.Monospace,
+                        color = MijianColors.TextPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    IconButton(onClick = { seed++ }, modifier = Modifier.size(28.dp)) {
+                        Icon(
+                            MijianIcons.Refresh,
+                            contentDescription = "重新生成",
+                            tint = MijianColors.Accent,
+                            modifier = Modifier.size(15.dp)
+                        )
+                    }
+                }
+
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        "$strength · $entropy 位熵",
+                        fontSize = 11.sp,
+                        color = MijianColors.Accent
+                    )
+                    Spacer(Modifier.weight(1f))
+                    Text(
+                        "${options.length} 位",
+                        fontSize = 11.sp,
+                        color = MijianColors.TextSecondary
+                    )
+                }
+
+                Box(
+                    Modifier.fillMaxWidth().height(4.dp)
+                        .clip(RoundedCornerShape(2.dp))
+                        .background(MijianColors.Divider)
+                ) {
+                    Box(
+                        Modifier.fillMaxWidth(progress).height(4.dp)
+                            .clip(RoundedCornerShape(2.dp))
+                            .background(MijianColors.Accent)
+                    )
+                }
+
+                Slider(
+                    value = options.length.toFloat(),
+                    onValueChange = { options = options.copy(length = it.roundToInt()) },
+                    valueRange = 8f..64f,
+                    steps = 55,
+                    modifier = Modifier.height(30.dp)
+                )
+
+                HorizontalDivider(color = MijianColors.Divider)
+
+                GeneratorOptionRow("大写字母", "A-Z", options.useUpper) {
+                    options = options.copy(useUpper = it)
+                }
+                GeneratorOptionRow("小写字母", "a-z", options.useLower) {
+                    options = options.copy(useLower = it)
+                }
+                GeneratorOptionRow("数字", "0-9", options.useDigits) {
+                    options = options.copy(useDigits = it)
+                }
+                GeneratorOptionRow("特殊符号", "!@#\$%^&*", options.useSymbols) {
+                    options = options.copy(useSymbols = it)
+                }
+                GeneratorOptionRow("排除易混淆字符", "I l 1 O 0 o", options.avoidAmbiguous) {
+                    options = options.copy(avoidAmbiguous = it)
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { onUse(password) }) { Text("使用此密码") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("取消") }
+        }
+    )
+}
+
+@Composable
+private fun GeneratorOptionRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    Row(
+        Modifier.fillMaxWidth()
+            .clip(RoundedCornerShape(8.dp))
+            .clickable { onCheckedChange(!checked) }
+            .padding(vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(title, fontSize = 12.5.sp, color = MijianColors.TextPrimary)
+            Text(subtitle, fontSize = 10.sp, color = MijianColors.TextSecondary)
+        }
+        Switch(checked = checked, onCheckedChange = onCheckedChange)
     }
 }
 

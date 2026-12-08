@@ -25,7 +25,12 @@ data class EntryItem(
 
 data class VaultSnapshot(
     val groups: List<GroupItem>,
-    val entries: List<EntryItem>
+    val entries: List<EntryItem>,
+    /**
+     * Custom icon uuid (matching [EntryItem.customIconId]) to raw image bytes.
+     * Empty when the database defines no custom icons.
+     */
+    val customIcons: Map<String, ByteArray> = emptyMap()
 ) {
     fun groupById(groupId: String): GroupItem? = groups.firstOrNull { it.id == groupId }
 

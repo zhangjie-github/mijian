@@ -2,6 +2,7 @@ package com.mijian.keepass.core.security
 
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNotEquals
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.assertThrows
@@ -81,6 +82,62 @@ class PasswordGeneratorTest {
                     useDigits = false,
                     useSymbols = false
                 )
+            )
+        }
+    }
+
+    @Test
+    fun `entropy grows with length`() {
+        val short = PasswordGenerator.entropyBits(PasswordGenerator.Options(length = 8))
+        val long = PasswordGenerator.entropyBits(PasswordGenerator.Options(length = 24))
+        assertTrue(long > short, "24 chars must carry more entropy than 8")
+    }
+
+    @Test
+    fun `pool size shrinks when a class is disabled`() {
+        val all = PasswordGenerator.poolSize(PasswordGenerator.Options())
+        val noSymbols = PasswordGenerator.poolSize(PasswordGenerator.Options(useSymbols = false))
+        val noSymbolsNoDigits = PasswordGenerator.poolSize(
+            PasswordGenerator.Options(useSymbols = false, useDigits = false)
+        )
+        assertTrue(noSymbols < all, "dropping symbols must shrink the pool")
+        assertTrue(noSymbolsNoDigits < noSymbols, "dropping digits must shrink it further")
+    }
+
+    @Test
+    fun `avoiding ambiguous characters shrinks the pool`() {
+        val kept = PasswordGenerator.poolSize(
+            PasswordGenerator.Options(avoidAmbiguous = false)
+        )
+        val stripped = PasswordGenerator.poolSize(
+            PasswordGenerator.Options(avoidAmbiguous = true)
+        )
+        assertTrue(stripped < kept)
+    }
+
+    @Test
+    fun `strength label follows entropy`() {
+        assertEquals(
+            "较弱",
+            PasswordGenerator.strengthLabel(PasswordGenerator.Options(length = 6))
+        )
+        assertNotEquals(
+            "较弱",
+            PasswordGenerator.strengthLabel(
+                PasswordGenerator.Options(length = 32, avoidAmbiguous = false)
+            )
+        )
+    }
+
+    @Test
+    fun `progress stays within bounds`() {
+        listOf(4, 8, 20, 64, 128).forEach { length ->
+            val progress = PasswordGenerator.strengthProgress(
+                PasswordGenerator.Options(length = length)
+            )
+            assertTrue(
+                progress in 0.05f..1.0f,
+                "progress for length $length out of range: $progress"
             )
         }
     }
