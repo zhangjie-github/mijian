@@ -56,6 +56,11 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toComposeImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
@@ -417,7 +422,26 @@ private fun UnlockScreen(
         focusRequester.requestFocus()
     }
 
-    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+    val submit: () -> Unit = {
+        if (!busy && (password.isNotEmpty() || keyFileBytes != null)) {
+            onUnlock(password, keyFileBytes)
+        }
+    }
+
+    // Bound on the container rather than the field: an Enter handler on the text
+    // field itself never fires because the field's internal focus target
+    // consumes the key first.
+    Box(
+        Modifier.fillMaxSize().onPreviewKeyEvent { event ->
+            if (event.key == Key.Enter && event.type == KeyEventType.KeyDown) {
+                submit()
+                true
+            } else {
+                false
+            }
+        },
+        contentAlignment = Alignment.Center
+    ) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             AppMark(size = 48)
             Spacer(Modifier.height(16.dp))
@@ -520,7 +544,7 @@ private fun UnlockScreen(
 
                     Spacer(Modifier.height(18.dp))
                     Button(
-                        onClick = { onUnlock(password, keyFileBytes) },
+                        onClick = submit,
                         enabled = !busy && (password.isNotEmpty() || keyFileBytes != null),
                         modifier = Modifier.fillMaxWidth().height(42.dp),
                         shape = RoundedCornerShape(MijianDimens.Control)
