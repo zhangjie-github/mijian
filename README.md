@@ -1,47 +1,48 @@
 # 密鉴 · Mijian
 
-密鉴是一款开源的 Android 密码管理器，使用 Kotlin 与 Jetpack Compose 开发，兼容 KeePass 的 KDBX 数据库格式。界面参考了主流密码管理器的使用习惯，支持本地数据库、WebDAV 同步、系统自动填充、TOTP 与指纹解锁。
+密鉴是一款开源的 **Android + Windows 跨端密码管理器**，使用 Kotlin 与 Jetpack Compose / Compose Desktop 开发，兼容 KeePass 的 KDBX 3 / KDBX 4 数据库格式。两端共享纯 Kotlin/JVM 的 KDBX 编解码、加密、业务会话与 WebDAV 同步核心，支持本地数据库、WebDAV 冲突保护同步、TOTP 验证码、分组管理、系统自动填充与指纹解锁。
 
 - 包名：`com.mijian.keepass`
 - 版本：1.0.0
-- 系统要求：Android 8.0（API 26）及以上
+- 支持平台：Android 8.0（API 26）及以上 / Windows 10・11 x64
 - 开源协议：GPL-3.0
 - 仓库地址：https://gitee.com/zhangjie_mayun/mijian
 
 ## 功能特性
 
-### 数据库与安全
+### 数据库与安全（双端共享核心）
 
-- 支持 KeePass KDBX 3 / KDBX 4 数据库，兼容 Argon2、AES 等加密配置
-- 主密码解锁，可选密钥文件（主密码 + 密钥文件）
-- 指纹解锁：解锁成功后可为该数据库启用，凭据使用 Android Keystore 加密保存
-- 应用进入后台立即锁定，返回时需重新解锁；解锁计算期间切到后台也不会保持解锁状态
-- 启动时默认打开最近选择的数据库，可通过返回键回到数据库列表
-- 敏感内容复制到剪贴板后 30 秒自动清除
-- `allowBackup=false`，不集成统计或广告 SDK
+- 支持 KeePass KDBX 3.1 / 4.0 / 4.1 数据库，兼容 AES-CBC、Twofish、ChaCha20 与 AES-KDF / Argon2d / Argon2id
+- 支持主密码、密钥文件、主密码 + 密钥文件解锁
+- 原子写入与自动备份：保存时先写同目录 `.tmp`、`fsync`、保留 `.bak` 再原子替换；写盘失败自动恢复备份并回滚内存状态
+- 会话并发与代次保护：`Mutex` 串行化解锁/修改/保存/锁定，防止锁定后的旧任务覆写文件
+- 敏感凭据最小暴露：密码与受保护自定义字段不常驻列表快照，按需读取并清零 `CharArray`；剪贴板复制后 30 秒比对自动清除
+- 锁屏策略：Android 进程级后台立即锁定（`ProcessLifecycleOwner`），Windows 空闲 5 分钟自动锁定并返回该库解锁页
+- 本机安全存储：Android 使用 Android Keystore + BiometricPrompt 保护指纹与 WebDAV 凭据；Windows 使用 DPAPI（`CryptProtectData`）加密保存 WebDAV 密码
+- Android 配置 `allowBackup=false`，不集成统计或广告 SDK
 
-### 条目管理
+### 条目与分组管理（Android & Windows）
 
-- 浏览、搜索（标题 / 账号 / 网址 / 备注 / 扩展字段）、按分组筛选
-- 条目按标题排序，中文按拼音、英文按字母
+- 浏览、搜索（标题 / 账号 / 网址 / 备注 / 标签 / 非受保护自定义字段）、按分组筛选
+- 条目排序：支持中文拼音 + 英文 A→Z / Z→A / 最近修改 / 最近创建排序
 - 新建、编辑、删除条目，支持跨分组移动
-- 选择 69 个 KeePass 标准图标；数据库中的自定义图标可正确显示
-- 自定义字段：支持字段名、值、保护开关，以及新增、修改、删除
-- TOTP 验证码展示与复制
-- 新建/编辑条目时内置密码生成器，可调整长度与字符集
+- 分组管理：支持新建分组（含子分组）、重命名分组与删除分组（带条目数二次确认）
+- 自定义字段：支持字段名、值、保护开关的新增、修改、删除、按需显隐与复制；自动保护并保留 OTP、`KP2A_*` 与附件不丢失
+- TOTP 一次性验证码：双端详情页实时展示倒计时、验证码与一键复制
+- 内置可配置密码生成器：支持长度（8～64）、字符集开关、排除易混淆字符与实时熵值/强度评估
+- 图标支持：Android 支持 69 个 KeePass 标准图标选择与自定义图标渲染；Windows 桌面端支持标准图标语义映射与数据库内嵌自定义图标渲染
 
-### WebDAV 同步
+### WebDAV 同步与冲突保护
 
-- 支持 WebDAV 上传、下载与自动同步模式
-- 可测试连接并查看云端文件信息
-- 未打开任何数据库时，可直接填写 WebDAV 地址浏览远端目录，选择 `.kdbx` 下载并打开
-- 每个数据库单独保存 WebDAV 配置
+- 支持 WebDAV 目录浏览（`PROPFIND`）、文件信息查询（`HEAD`）、下载（`GET`）与条件上传（`PUT` + `If-Match`）
+- 冲突检测与防覆盖：基于 `ETag` / `Last-Modified` / 本地 SHA-256 基线检测双端并发修改或 HTTP `412` 竞态；发生冲突时不覆盖任意一方，自动保存云端冲突副本（`.conflict-<时间>.kdbx`）并由用户显式选择「覆盖云端」或「使用云端」
+- Windows 桌面端从 WebDAV 打开后，编辑/分组变更自动触发冲突受保护的回传同步，并支持随时手动触发双向智能同步
+- Android 支持按数据库单独保存 WebDAV 配置，支持智能同步、上传、下载与测试连接
 
-### 系统自动填充
+### Android 系统自动填充
 
-- 实现 Android AutofillService，按应用包名与网址匹配账号
-- 支持指纹认证后再填充
-- 可选择账号后直接填写到目标应用的登录表单
+- 实现 `AutofillService`，按应用包名、网址及非受保护自定义字段匹配账号
+- 支持指纹认证解锁后直接选择账号填充登录表单
 
 ## 界面截图
 
@@ -57,89 +58,92 @@
 
 | 类别 | 技术 |
 | --- | --- |
-| 语言与 UI | Kotlin 2.2.21、Jetpack Compose（BOM 2025.06.01）、Material 3 |
-| 构建 | AGP 8.13.1、Gradle 8.14.5、JDK 17 |
-| 数据库核心 | 复用 KeePassDX 的 `database` 与 `crypto` 模块（KDBX 解析、Argon2、原生加密） |
-| 网络 | OkHttp 4.12（WebDAV PROPFIND / GET / PUT / HEAD） |
-| 安全 | Android Keystore、BiometricPrompt、Bouncy Castle |
-| 最低版本 | minSdk 26，compileSdk / targetSdk 36 |
+| 语言与 UI | Kotlin 2.2.21、Jetpack Compose（BOM 2025.06.01）、Compose Multiplatform 1.9.3（Desktop）、Material 3 |
+| 构建 | AGP 8.13.1、Gradle 8.14.5、`gradle/libs.versions.toml`、JDK 17 |
+| 加密与数据库核心 | `:crypto-api`（SPI）+ `:crypto-bc`（Bouncy Castle 1.84 / JCA）+ `:database-core`（去 Android 化的 KeePassDX KDBX 编解码器） |
+| 网络 | OkHttp 4.12 + KXml2（WebDAV `PROPFIND` / `HEAD` / `GET` / 条件 `PUT`） |
+| 平台安全 | Android Keystore / BiometricPrompt；Windows DPAPI（JNA 5.14） |
+| 最低版本 | Android minSdk 26 / targetSdk 36；Windows 10/11 x64 |
 
 ## 项目结构
 
 ```text
 .
-├── app/                         # 应用层：Compose UI、ViewModel、WebDAV、自动填充
-│   └── src/main/java/com/mijian/keepass/
-│       ├── data/                # 数据库会话、WebDAV 客户端、加密配置存储
-│       ├── autofill/            # AutofillService、解析、匹配与选择界面
-│       ├── ui/                  # 页面、组件、主题
-│       └── util/                # 指纹、密码生成器、剪贴板
-├── database/                    # KeePassDX KDBX 数据库与加密实现（GPL-3.0）
-├── crypto/                      # KeePassDX 原生加密库（JNI + CMake）
-├── screenshots/                 # 功能截图
-├── LICENSE                      # GPL-3.0
-└── README.md
+├── crypto-api/                  # 纯 JVM 加密抽象与 SPI 注册（零外部依赖）
+├── crypto-bc/                   # Bouncy Castle + JCA 加密实现（ServiceLoader 自动发现）
+├── database-core/               # 纯 JVM KDBX 3.1/4.0/4.1 编解码器（无 android.* 依赖）
+├── core/                        # 跨端共享业务层：会话/用例、原子写、排序搜索、密码生成、WebDAV 冲突同步
+├── vault-kdbx/                  # 平台无关 KdbxVaultEngine（桥接 :core 与 :database-core）
+├── platform-android/            # Android 平台适配：SAF 导入、Keystore、指纹、剪贴板、共享会话门面
+├── platform-desktop/            # 桌面平台适配：路径、文件对话框、DPAPI 加密、剪贴板、同步基线存储
+├── app/                         # Android 应用层：Compose UI、ID 路由 ViewModel、AutofillService
+├── desktop-app/                 # Windows 桌面端：Compose Desktop 三栏界面与 MSI 打包配置
+├── fixtures/                    # KDBX 3.1/4.0 多算法兼容性测试库
+├── scripts/package-windows.sh   # Windows MSI 打包脚本
+├── docs/                        # 多端架构演进与设计文档
+├── gradle/libs.versions.toml    # 统一版本目录
+├── database/ & crypto/          # 历史 KeePassDX Android/JNI 模块（已退出生产依赖，仅作参考）
+├── crypto-spike/                # P0 阶段独立 JVM KDBX 解码器（供测试交叉验证）
+└── LICENSE                      # GPL-3.0
 ```
 
-## 构建
+## 构建与运行
 
 ### 环境要求
 
-- JDK 17
-- Android SDK 36
-- Android NDK `28.2.13676358`
-- CMake（构建 `crypto` 模块所需）
+- JDK 17（运行桌面端可使用 JDK 17/21）
+- 构建 Android 需 Android SDK 36
 - 首次构建需联网下载 Gradle 与依赖
 
-### 编译 Debug APK
+### 运行全量单元测试
 
 ```bash
-git clone https://gitee.com/zhangjie_mayun/mijian.git
-cd mijian
-
 # Windows
-gradlew.bat :app:assembleDebug
+gradlew.bat :crypto-bc:test :database-core:test :core:test :vault-kdbx:test :platform-desktop:test
 
 # macOS / Linux
-./gradlew :app:assembleDebug
+./gradlew :crypto-bc:test :database-core:test :core:test :vault-kdbx:test :platform-desktop:test
 ```
 
-产物位置：
+### 构建 Android Debug APK
 
-```text
-app/build/outputs/apk/debug/app-debug.apk
+```bash
+gradlew.bat :app:assembleDebug
 ```
 
-当前工程未配置 Release 签名；如需发布，请自行添加签名配置并构建 `assembleRelease`。
+产物位置：`app/build/outputs/apk/debug/app-debug.apk`（当前未配置 Release 签名，发布前请自行添加签名配置）。
 
-## 使用说明
+### 运行与打包 Windows 桌面端
 
-1. 导入数据库：首页点击「导入 KDBX 文件」，或在「从 WebDAV 打开」中连接远端并选择 `.kdbx`。
-2. 解锁：输入主密码，或在设置中启用指纹后直接使用指纹解锁。
-3. 新建 / 编辑条目：密码库右上角「+」新建；详情页铅笔按钮编辑。表单左上角图标可打开 69 个标准图标选择器。
-4. 分组与搜索：密码库顶部切换分组，搜索框支持标题、账号、网址与备注。
-5. WebDAV 同步：在数据库设置中填写服务器地址、远端路径、账号与应用密码，可测试连接、上传或下载。
-6. 自动填充：进入「设置 → 自动填充」跳转系统设置，选择「密鉴」作为自动填充服务；在支持自动填充的应用中点击输入框即可看到账号建议。
+```bash
+# 直接运行桌面端（可选传参打开指定 .kdbx）
+gradlew.bat :desktop-app:run
+gradlew.bat :desktop-app:run --args="D:\path\to\vault.kdbx"
+
+# 生成桌面应用镜像与 Windows MSI 安装包
+gradlew.bat :desktop-app:createDistributable -x downloadWix
+bash scripts/package-windows.sh
+```
+
+详细打包环境说明见 [docs/multiplatform-migration-plan.md](docs/multiplatform-migration-plan.md)。
 
 ## 安全说明
 
-- KDBX 文件保存在应用私有目录，应用不会主动上传数据；云同步仅在用户配置 WebDAV 后发生。
-- 指纹解锁凭据使用 Android Keystore 的 AES-GCM 密钥加密，密钥要求生物识别认证后才能使用。
-- WebDAV 密码通过 `SecurePrefs` 使用 Keystore 加密保存。
-- 主密码与派生密钥仅保留在内存会话中，锁定数据库时丢弃会话对象。
-- 为兼容自建 WebDAV，应用允许 HTTP 明文连接（`usesCleartextTraffic=true`）；公网环境建议使用 HTTPS。
+- KDBX 文件仅保留在用户本地或应用私有目录，不会主动上传第三方服务器；云同步仅在用户显式配置 WebDAV 后发生。
+- Android 指纹解锁凭据使用要求强生物认证的 Android Keystore AES-GCM 密钥加密；WebDAV 密码使用 Keystore（Android）或 DPAPI（Windows）加密保存。
+- 主密码与派生密钥仅保存在内存会话中，锁定后释放并清零缓冲。
+- 为兼容内网自建 WebDAV，Android 允许 HTTP 明文连接（`usesCleartextTraffic=true`）；公网环境建议使用 HTTPS。
 
 ## 已知限制
 
-- 自定义图标目前仅支持显示，暂不支持在应用内上传或替换；标准图标可修改。
-- 新建 / 编辑表单暂不包含 TOTP 与附件编辑；已有条目的 TOTP 可正常展示与复制。
-- 标准图标使用与 KeePass 图标语义一致的 Material 图标映射，并非 KeePass 原始位图。
 - 仅支持 KDBX 3 / KDBX 4，不支持旧版 KDB。
-- 暂未提供分组的新建、重命名与删除。
+- 表单暂不支持新建/编辑附件与 TOTP 种子，以及上传替换自定义图标；已有附件、TOTP 与自定义图标在编辑保存后会完整保留。
+- 桌面端暂不支持 Windows Hello 快速解锁与浏览器扩展自动填充。
 - 同一时间只保持一个数据库处于解锁状态。
+- 暂未配置正式的 Android Release Keystore 签名与 Windows Authenticode 代码签名。
 
 ## 致谢与许可
 
-本项目的 KDBX 解析与加密能力基于 [KeePassDX](https://github.com/Kunzisoft/KeePassDX) 的 `database`、`crypto` 模块，遵循 GPL-3.0 协议。同时使用了 Bouncy Castle、OkHttp、AndroidX 与 Jetpack Compose 等开源项目。
+本项目的 KDBX 解析与加密能力基于 [KeePassDX](https://github.com/Kunzisoft/KeePassDX) 衍生改造，遵循 GPL-3.0 协议。同时使用了 Bouncy Castle、OkHttp、KXml2、JNA、AndroidX、Jetpack Compose 与 Compose Multiplatform 等开源项目。
 
 本项目以 GPL-3.0 发布，完整协议见 [LICENSE](LICENSE)。本项目与 KeePass、KeePassDX 官方无隶属关系。

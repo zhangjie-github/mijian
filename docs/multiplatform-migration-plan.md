@@ -1,12 +1,14 @@
 # 密鉴 Mijian：Windows + Android 多端改造方案
 
-- 文档日期：2026-12-04
+- 文档日期：2026-12-04（最新同步：2026-12-11）
 - 当前分支：`master`
 - 当前状态：
   - P0：已完成
   - P1：已完成
-  - P2：进行中
-  - P3～P6：未开始
+  - P2：已完成
+  - P3：已完成
+  - P4：核心收尾已完成（剩余 Windows Hello 可选与 Release/Authenticode 正式签名）
+  - P5～P6：按需推进（`:ui-shared` 与正式发布签名）
 - 改造原则：不重写 KDBX 编解码器；先共享 Kotlin/JVM 核心，再实现 Windows MVP，最后逐步统一 UI。
 
 ---
@@ -131,7 +133,7 @@ P1 实际修复内容：
 - 增加“Meta HeaderHash 过时”回归用例。
 - Android App 成功打开 pykeepass 生成的 1.5 MB 附件数据库，修改并保存后，pykeepass 能完整读出标题和 1.5 MB 附件。
 
-### 2.4 P2：进行中
+### 2.4 P2：已完成
 
 已完成：
 
@@ -175,13 +177,14 @@ P1 实际修复内容：
   - `:core` 17 项测试、`:database-core` 3 项（覆盖 9 个 fixture）、`:app:assembleDebug` 全部通过。
   - KDBX 缺陷从此只需在 `database-core` 修复一处，不再双向回移。
 
-后续工作：
+- P2 收尾完成（2026-12-11）：
+  - 抽出 `:crypto-api`（纯 Kotlin/JVM 零外部依赖，`CryptoProvider` + `CryptoRegistry` `ServiceLoader` SPI），`:crypto-bc` 实现 `BouncyCastleCryptoProvider` 并通过 `META-INF/services` 注册；`:database-core` 不再直接编译依赖 `:crypto-bc`。
+  - 抽出 `:platform-android`（承载 `DatabaseRecord`、`DatabaseStore`、`SecurePrefs`、`SyncConfigStore`、`BiometricCredentialStore`、`BiometricUnlockHelper`、`ClipboardHelper` 与 `AndroidVaultSession` 门面）。
+  - Android 端全部 UI（`VaultScreen`、`EntryDetailScreen`、`EntryForm`、`AddEntryScreen`、`EditEntryScreen`、`EntryIcon`）与 `Autofill`（`AutofillMatcher`、`AutofillDatasetFactory`、`AutofillPickerActivity`、`KeepassAutofillService`）全量迁移到 `:core` 不可变模型（`EntryItem` / `GroupItem` / `VaultSnapshot` / `FieldDraft` / `TotpCode`），`AppViewModel` 路由改为 ID 路由（`entryId` / `groupId`），`:app` 中 `com.kunzisoft.*` 引用归零，同时移除重复的 Android 本地 `PasswordGenerator`，统一复用 `:core`。
+  - `:core` 与 `:vault-kdbx` 补齐分组管理用例（`createGroup` / `renameGroup` / `deleteGroup`，含子树索引维护与写盘失败回滚、禁止删除根分组）、中文拼音/多维排序（`EntrySortOrder`）、自定义字段校验（`CustomFieldValidator`）及按需读取 `readExtraFields` / `readTotp`。
+  - 引入 `gradle/libs.versions.toml` 统一管理全项目插件与依赖版本。
 
-- `VaultScreen`、搜索与自动填充 UI 迁移到 `EntryItem` / `GroupItem` 只读模型（当前 UI 仍使用平台 `Entry` / `Group`）。
-- 抽取分组用例（创建、重命名、移动、删除）。
-- 新增 `:platform-android`，让 `AppViewModel` 变薄。
-
-### 2.5 P3：已开始（桌面骨架）
+### 2.5 P3 & P4 核心能力：已完成
 
 已完成：
 
@@ -234,10 +237,16 @@ P1 实际修复内容：
 - 用本地极简 WebDAV 服务（PROPFIND 207 / GET 200）确认协议链路可用。
 - 桌面端 GUI 的解锁与 WebDAV 点击交互未做自动化验证：应用窗口被宿主 IDE 遮挡，自动切换焦点会干扰其他应用，故停在渲染与协议层验证。
 
-后续工作：
+- 双端功能与同步加固收尾（2026-12-11）：
+  - WebDAV 同步加固：`:core` 升级 `WebDavClient` 支持 `ETag`、`downloadWithMetadata` 与 `If-Match` 条件上传（识别 HTTP `412`），新增共享 `WebDavSyncService`（基线比对、并发冲突检测、保留本地与远端数据并生成 `.conflict-<timestamp>.kdbx` 冲突副本、强制上传/下载解决策略）。
+  - Android 端接入分组管理弹窗（新建/重命名/删除）与 `WebDavSyncService` 冲突提示/解决入口，`SyncConfigStore` 持久化同步基线。
+  - Windows 桌面端补齐分组管理（侧边栏新建/含上级分组、选中分组重命名/删除、嵌套缩进）、条目排序切换（中文拼音 A→Z / Z→A / 最近修改 / 最近创建）、详情页实时 TOTP 倒计时与复制、详情页/表单自定义字段展示与编辑，以及 `:platform-desktop` 的 `WebDavSyncStateStore` 基线持久化与冲突解决操作。
+  - 更新 `README.md` 为 Android + Windows 跨端完整文档。
 
-- 桌面端条目/分组排序与分组管理（创建、重命名、移动）。
-- `:crypto-api` 尚未抽出，`database-core` 仍直接依赖 `:crypto-bc`。
+后续规划（P5 / P6 可选）：
+
+- 抽取 `:ui-shared` 共享部分 Compose 组件，补充附件/TOTP 表单编辑与 Windows Hello 快速解锁。
+- 配置 Android Release Keystore 签名、Windows Authenticode 代码签名与常规桌面环境 MSI 安装验证。
 
 ### 2.6 Windows 打包
 
@@ -364,7 +373,7 @@ Windows JVM ─┘
   └── :crypto-api
 ```
 
-> 实际实现补充：新增 `:vault-kdbx` 承载 `VaultEngine` 的 KDBX 实现，`:app` 与 `:desktop-app` 共同依赖它，避免两端各写一份适配层；`:crypto-api`、`:platform-android` 尚未抽出。
+> 实际实现补充：新增 `:vault-kdbx` 承载 `VaultEngine` 的 KDBX 实现，`:app`（经 `:platform-android`）与 `:desktop-app`（经 `:platform-desktop`）共同复用；`:crypto-api` 与 `:platform-android` 均已拆出落地。
 
 关键约束：
 
@@ -851,10 +860,7 @@ desktop-app/build/compose/binaries/main/
 
 ---
 
-## 17. 当前优先事项
+## 17. 后续可选事项
 
-1. 继续 P2：把 `VaultScreen`、搜索与自动填充 UI 迁移到不可变 `EntryItem` / `GroupItem`。
-2. 抽取分组用例（创建、重命名、移动、删除）。
-3. 新增 `:platform-android`，让 `AppViewModel` 变薄。
-4. 保持 P1 fixture/多块回归测试与 Android Debug 构建常绿。
-5. P2 通过后，进入 P3 Windows MVP。
+1. P5：按需抽取 `:ui-shared`（主题、表单组件、条目行），补充附件/TOTP 编辑与 Windows Hello 快速解锁。
+2. P6：在普通桌面会话中验证 MSI 安装/升级/卸载；为对外发布配置 Android Release 签名与 Windows Authenticode 签名。
