@@ -69,14 +69,14 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.fragment.app.FragmentActivity
 import com.mijian.keepass.AppViewModel
-import com.mijian.keepass.data.BiometricCredentialStore
-import com.mijian.keepass.data.DatabaseRecord
+import com.mijian.keepass.platform.android.BiometricCredentialStore
+import com.mijian.keepass.platform.android.BiometricUnlockHelper
+import com.mijian.keepass.platform.android.DatabaseRecord
 import com.mijian.keepass.ui.components.EntryAvatar
 import com.mijian.keepass.ui.components.GradientButton
 import com.mijian.keepass.ui.components.IconCircleButton
 import com.mijian.keepass.ui.theme.BrandGradient
 import com.mijian.keepass.ui.theme.backgroundBrush
-import com.mijian.keepass.util.BiometricUnlockHelper
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext

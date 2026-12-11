@@ -1,5 +1,11 @@
 package com.mijian.keepass.core.vault
 
+object KeepassIcons {
+    const val STANDARD_COUNT = 69
+    const val DEFAULT_KEY_ID = 0
+    const val DEFAULT_FOLDER_ID = 48
+}
+
 data class GroupItem(
     val id: String,
     val title: String,
@@ -7,6 +13,31 @@ data class GroupItem(
     val standardIconId: Int,
     val customIconId: String?,
     val tags: List<String>
+)
+
+/**
+ * Snapshot-safe metadata for an editable custom field.
+ *
+ * Protected fields intentionally omit [plainValue] so secrets never stay in
+ * long-lived UI snapshots; callers fetch protected values on demand via
+ * [VaultRepository.readExtraFields].
+ */
+data class CustomFieldMeta(
+    val name: String,
+    val protected: Boolean,
+    val plainValue: String? = null
+)
+
+/**
+ * Snapshot of a live one-time password code computed on demand.
+ */
+data class TotpCode(
+    val token: String,
+    val formattedToken: String,
+    val periodSeconds: Int,
+    val secondsRemaining: Int,
+    val issuer: String,
+    val accountName: String
 )
 
 data class EntryItem(
@@ -20,7 +51,15 @@ data class EntryItem(
     val standardIconId: Int,
     val customIconId: String?,
     val hasTotp: Boolean,
-    val isExpired: Boolean
+    val isExpired: Boolean,
+    val creationTimeMillis: Long = 0L,
+    val lastModificationTimeMillis: Long = 0L,
+    val extraFields: List<CustomFieldMeta> = emptyList(),
+    /**
+     * Unprotected values (e.g. KP2A_URL_* or custom fields) used by autofill
+     * matching without exposing protected secrets.
+     */
+    val autofillHints: List<String> = emptyList()
 )
 
 data class VaultSnapshot(
@@ -30,9 +69,42 @@ data class VaultSnapshot(
      * Custom icon uuid (matching [EntryItem.customIconId]) to raw image bytes.
      * Empty when the database defines no custom icons.
      */
-    val customIcons: Map<String, ByteArray> = emptyMap()
+    val customIcons: Map<String, ByteArray> = emptyMap(),
+    val rootGroupId: String? = null
 ) {
     fun groupById(groupId: String): GroupItem? = groups.firstOrNull { it.id == groupId }
+
+    fun entryById(entryId: String): EntryItem? = entries.firstOrNull { it.id == entryId }
+
+    fun isRootGroup(groupId: String): Boolean = rootGroupId != null && groupId == rootGroupId
+
+    /**
+     * Immediate children of the root group (or top-level groups when root is unknown).
+     */
+    fun topLevelGroups(): List<GroupItem> =
+        if (rootGroupId != null) {
+            groups.filter { it.parentId == rootGroupId }
+        } else {
+            groups.filter { it.parentId == null }
+        }
+
+    fun nonRootGroups(): List<GroupItem> =
+        if (rootGroupId != null) groups.filter { it.id != rootGroupId } else groups
+
+    /**
+     * Nesting depth relative to the root group (root = 0, top-level = 1, ...).
+     */
+    fun groupDepth(groupId: String): Int {
+        val byId = groups.associateBy { it.id }
+        var depth = 0
+        var current = byId[groupId]
+        val visited = HashSet<String>()
+        while (current?.parentId != null && visited.add(current.id)) {
+            depth++
+            current = byId[current.parentId]
+        }
+        return depth
+    }
 
     /**
      * Returns the group itself plus all descendants.
@@ -102,6 +174,15 @@ class EntryDraft(
  */
 class EntryMutation(
     val item: EntryItem?,
+    val commit: () -> Unit = {},
+    val rollback: () -> Unit
+)
+
+/**
+ * Result of a platform group mutation.
+ */
+class GroupMutation(
+    val item: GroupItem?,
     val commit: () -> Unit = {},
     val rollback: () -> Unit
 )

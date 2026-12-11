@@ -4,14 +4,15 @@ import android.content.Context
 import android.service.autofill.Dataset
 import android.view.autofill.AutofillValue
 import android.widget.RemoteViews
-import com.kunzisoft.keepass.database.element.Entry
 import com.mijian.keepass.R
+import com.mijian.keepass.core.vault.EntryItem
 
 object AutofillDatasetFactory {
 
     fun build(
         context: Context,
-        entry: Entry,
+        entry: EntryItem,
+        password: CharArray?,
         fields: List<AutofillField>
     ): Dataset? {
         val presentation = presentation(
@@ -31,9 +32,8 @@ object AutofillDatasetFactory {
                     }
                 }
                 AutofillFieldType.PASSWORD -> {
-                    val password = String(entry.password)
-                    if (password.isNotEmpty()) {
-                        builder.setValue(field.id, AutofillValue.forText(password))
+                    if (password != null && password.isNotEmpty()) {
+                        builder.setValue(field.id, AutofillValue.forText(String(password)))
                         hasValue = true
                     }
                 }

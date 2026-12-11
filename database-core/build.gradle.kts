@@ -1,5 +1,5 @@
 plugins {
-    kotlin("jvm")
+    alias(libs.plugins.kotlin.jvm)
 }
 
 java {
@@ -14,16 +14,17 @@ kotlin {
 }
 
 dependencies {
-    implementation(project(":crypto-bc"))
-    implementation("joda-time:joda-time:2.14.1")
-    implementation("commons-io:commons-io:2.20.0")
-    implementation("commons-codec:commons-codec:1.17.1")
-    implementation("net.sf.kxml:kxml2:2.3.0")
+    api(project(":crypto-api"))
+    implementation(libs.joda.time)
+    implementation(libs.commons.io)
+    implementation(libs.commons.codec)
+    implementation(libs.kxml2)
 
     testImplementation(project(":crypto-spike"))
+    testRuntimeOnly(project(":crypto-bc"))
     testImplementation(kotlin("test-junit5"))
-    testImplementation("org.junit.jupiter:junit-jupiter:5.10.2")
-    testRuntimeOnly("org.junit.platform:junit-platform-launcher")
+    testImplementation(libs.junit.jupiter)
+    testRuntimeOnly(libs.junit.platform.launcher)
 }
 
 sourceSets {

@@ -4,7 +4,7 @@ import android.app.Application
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
-import com.mijian.keepass.data.VaultRepository
+import com.mijian.keepass.platform.android.AndroidVaultSession
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -16,12 +16,12 @@ class MijianApplication : Application() {
 
     override fun onCreate() {
         super.onCreate()
-        VaultRepository.initialize(this)
+        AndroidVaultSession.initialize(this)
         ProcessLifecycleOwner.get().lifecycle.addObserver(
             object : DefaultLifecycleObserver {
                 override fun onStop(owner: LifecycleOwner) {
                     // 整个进程进入后台才锁定，应用内 Activity 切换不会误锁共享会话。
-                    applicationScope.launch { VaultRepository.lock() }
+                    applicationScope.launch { AndroidVaultSession.lock() }
                 }
             }
         )

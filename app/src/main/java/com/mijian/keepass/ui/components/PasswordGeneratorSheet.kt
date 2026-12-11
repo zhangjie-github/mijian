@@ -47,13 +47,11 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.mijian.keepass.util.PasswordGenerator
-import com.mijian.keepass.util.PasswordOptions
+import com.mijian.keepass.core.security.PasswordGenerator
 import kotlin.math.roundToInt
 
 /**
- * 可配置的密码生成面板，供新建/编辑条目复用。
- * 支持长度、字符集、易混淆字符排除，并实时显示强度与熵。
+ * 可配置的密码生成面板，复用 `:core` 的 [PasswordGenerator]。
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -61,13 +59,26 @@ fun PasswordGeneratorSheet(
     onDismissRequest: () -> Unit,
     onUsePassword: (String) -> Unit
 ) {
-    var options by remember { mutableStateOf(PasswordOptions()) }
+    var options by remember { mutableStateOf(PasswordGenerator.Options()) }
     var refreshKey by remember { mutableIntStateOf(0) }
-    val password = remember(options, refreshKey) { PasswordGenerator.generate(options) }
-    val strengthLabel = PasswordGenerator.strengthLabel(options)
-    val strengthProgress = PasswordGenerator.strengthProgress(options)
-    val entropy = PasswordGenerator.entropyBits(options).roundToInt()
+    val safeOptions = if (
+        !options.useUpper && !options.useLower && !options.useDigits && !options.useSymbols
+    ) {
+        options.copy(useLower = true)
+    } else {
+        options
+    }
+    val password = remember(safeOptions, refreshKey) { PasswordGenerator.generate(safeOptions) }
+    val strengthLabel = PasswordGenerator.strengthLabel(safeOptions)
+    val strengthProgress = PasswordGenerator.strengthProgress(safeOptions)
+    val entropy = PasswordGenerator.entropyBits(safeOptions).roundToInt()
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+
+    fun updateOptions(candidate: PasswordGenerator.Options) {
+        if (candidate.useUpper || candidate.useLower || candidate.useDigits || candidate.useSymbols) {
+            options = candidate
+        }
+    }
 
     ModalBottomSheet(
         onDismissRequest = onDismissRequest,
@@ -146,7 +157,7 @@ fun PasswordGeneratorSheet(
                 )
                 Spacer(Modifier.weight(1f))
                 Text(
-                    text = "${options.length} 位",
+                    text = "${safeOptions.length} 位",
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -187,14 +198,14 @@ fun PasswordGeneratorSheet(
                         modifier = Modifier.weight(1f)
                     )
                     Text(
-                        text = "${options.length}",
+                        text = "${safeOptions.length}",
                         style = MaterialTheme.typography.titleMedium,
                         color = MaterialTheme.colorScheme.primary
                     )
                 }
                 Slider(
-                    value = options.length.toFloat(),
-                    onValueChange = { options = options.copy(length = it.roundToInt()) },
+                    value = safeOptions.length.toFloat(),
+                    onValueChange = { options = safeOptions.copy(length = it.roundToInt()) },
                     valueRange = 8f..64f,
                     steps = 55,
                     modifier = Modifier.padding(horizontal = 18.dp),
@@ -208,36 +219,36 @@ fun PasswordGeneratorSheet(
                 PasswordOptionRow(
                     title = "大写字母",
                     subtitle = "A-Z",
-                    checked = options.uppercase,
-                    onCheckedChange = { options = options.copy(uppercase = it) }
+                    checked = safeOptions.useUpper,
+                    onCheckedChange = { updateOptions(safeOptions.copy(useUpper = it)) }
                 )
                 PasswordOptionDivider()
                 PasswordOptionRow(
                     title = "小写字母",
                     subtitle = "a-z",
-                    checked = options.lowercase,
-                    onCheckedChange = { options = options.copy(lowercase = it) }
+                    checked = safeOptions.useLower,
+                    onCheckedChange = { updateOptions(safeOptions.copy(useLower = it)) }
                 )
                 PasswordOptionDivider()
                 PasswordOptionRow(
                     title = "数字",
                     subtitle = "0-9",
-                    checked = options.digits,
-                    onCheckedChange = { options = options.copy(digits = it) }
+                    checked = safeOptions.useDigits,
+                    onCheckedChange = { updateOptions(safeOptions.copy(useDigits = it)) }
                 )
                 PasswordOptionDivider()
                 PasswordOptionRow(
                     title = "特殊符号",
-                    subtitle = "!@#$%^&*",
-                    checked = options.symbols,
-                    onCheckedChange = { options = options.copy(symbols = it) }
+                    subtitle = "!@#\$%^&*",
+                    checked = safeOptions.useSymbols,
+                    onCheckedChange = { updateOptions(safeOptions.copy(useSymbols = it)) }
                 )
                 PasswordOptionDivider()
                 PasswordOptionRow(
                     title = "排除易混淆字符",
-                    subtitle = "0 O 1 l I |",
-                    checked = options.avoidAmbiguous,
-                    onCheckedChange = { options = options.copy(avoidAmbiguous = it) }
+                    subtitle = "I l 1 O 0 o",
+                    checked = safeOptions.avoidAmbiguous,
+                    onCheckedChange = { options = safeOptions.copy(avoidAmbiguous = it) }
                 )
             }
 

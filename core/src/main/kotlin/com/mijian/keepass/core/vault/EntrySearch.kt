@@ -10,7 +10,11 @@ fun EntryItem.matches(query: String): Boolean {
         username.contains(needle, ignoreCase = true) ||
         url.contains(needle, ignoreCase = true) ||
         notes.contains(needle, ignoreCase = true) ||
-        tags.any { it.contains(needle, ignoreCase = true) }
+        tags.any { it.contains(needle, ignoreCase = true) } ||
+        extraFields.any { field ->
+            field.name.contains(needle, ignoreCase = true) ||
+                field.plainValue?.contains(needle, ignoreCase = true) == true
+        }
 }
 
 /**

@@ -71,6 +71,24 @@ interface VaultEngine {
 
     fun deleteEntry(session: VaultSession, entryId: String): EntryMutation
 
+    fun createGroup(
+        session: VaultSession,
+        parentGroupId: String?,
+        title: String,
+        standardIconId: Int? = null
+    ): GroupMutation
+
+    fun renameGroup(
+        session: VaultSession,
+        groupId: String,
+        newTitle: String
+    ): GroupMutation
+
+    fun deleteGroup(
+        session: VaultSession,
+        groupId: String
+    ): GroupMutation
+
     /**
      * Reads the password of one entry on demand.
      *
@@ -79,6 +97,16 @@ interface VaultEngine {
      * The caller owns the returned buffer and should wipe it after use.
      */
     fun readPassword(session: VaultSession, entryId: String): CharArray?
+
+    /**
+     * Reads editable custom fields (including protected values) on demand.
+     */
+    fun readExtraFields(session: VaultSession, entryId: String): List<FieldDraft>
+
+    /**
+     * Computes the current TOTP/HOTP code on demand without exposing the OTP secret.
+     */
+    fun readTotp(session: VaultSession, entryId: String): TotpCode?
 
     /**
      * @param beforeCommit Checked immediately before the new file replaces the old

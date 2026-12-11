@@ -5,15 +5,14 @@ import android.os.Bundle
 import android.view.autofill.AutofillId
 import android.view.autofill.AutofillManager
 import android.widget.Toast
-import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.fragment.app.FragmentActivity
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -45,12 +44,18 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.lifecycleScope
-import com.kunzisoft.keepass.database.element.Entry
-import com.mijian.keepass.data.DatabaseStore
-import com.mijian.keepass.data.VaultRepository
+import com.mijian.keepass.core.vault.EntryItem
+import com.mijian.keepass.core.vault.VaultSnapshot
+import com.mijian.keepass.core.vault.matches
+import com.mijian.keepass.core.vault.sortedByOrder
+import com.mijian.keepass.platform.android.AndroidVaultSession
+import com.mijian.keepass.platform.android.DatabaseRecord
+import com.mijian.keepass.platform.android.DatabaseStore
 import com.mijian.keepass.ui.components.EmptyState
 import com.mijian.keepass.ui.components.EntryIcon
 import com.mijian.keepass.ui.components.IconCircleButton
@@ -73,7 +78,7 @@ class AutofillPickerActivity : FragmentActivity() {
 
     private var unlocking by mutableStateOf(false)
     private var unlockError by mutableStateOf<String?>(null)
-    private var sessionReady by mutableStateOf(false)
+    private var snapshot by mutableStateOf<VaultSnapshot?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -100,17 +105,23 @@ class AutofillPickerActivity : FragmentActivity() {
         parsedForm?.packageName?.let { packageNameArg = it }
         parsedForm?.webDomain?.let { webDomainArg = it }
 
-        sessionReady = VaultRepository.session != null
-
         if (fields.isEmpty()) {
             finish()
             return
         }
 
+        if (AndroidVaultSession.isUnlocked) {
+            lifecycleScope.launch {
+                snapshot = runCatching { AndroidVaultSession.snapshot() }.getOrNull()
+            }
+        }
+
         setContent {
             MijianTheme {
-                if (sessionReady) {
+                val activeSnapshot = snapshot
+                if (activeSnapshot != null) {
                     PickerPane(
+                        snapshot = activeSnapshot,
                         packageName = packageNameArg,
                         webDomain = webDomainArg,
                         onPick = { entry -> completeWith(entry) },
@@ -135,7 +146,7 @@ class AutofillPickerActivity : FragmentActivity() {
         }
     }
 
-    private fun unlock(record: com.mijian.keepass.data.DatabaseRecord, password: String, keyFileData: ByteArray?) {
+    private fun unlock(record: DatabaseRecord, password: String, keyFileData: ByteArray?) {
         if (unlocking) return
         unlocking = true
         unlockError = null
@@ -143,32 +154,47 @@ class AutofillPickerActivity : FragmentActivity() {
             val passwordChars = password.toCharArray()
             val result = withContext(Dispatchers.IO) {
                 runCatching {
-                    VaultRepository.unlock(record, passwordChars, keyFileData)
+                    AndroidVaultSession.unlock(record, passwordChars, keyFileData)
                 }.also {
                     passwordChars.fill('\u0000')
                 }
             }
             unlocking = false
-            result.onSuccess { sessionReady = true }
+            result.onSuccess { snapshot = it }
                 .onFailure { unlockError = "无法解锁：密码或密钥文件不正确" }
         }
     }
 
-    private fun completeWith(entry: Entry) {
-        val dataset = AutofillDatasetFactory.build(this, entry, fields)
-        if (dataset == null) {
-            Toast.makeText(this, "该条目没有可填充的账号或密码", Toast.LENGTH_SHORT).show()
-            return
+    private fun completeWith(entry: EntryItem) {
+        lifecycleScope.launch {
+            val password = runCatching { AndroidVaultSession.readPassword(entry.id) }.getOrNull()
+            val dataset = try {
+                AutofillDatasetFactory.build(this@AutofillPickerActivity, entry, password, fields)
+            } finally {
+                password?.fill('\u0000')
+            }
+            if (dataset == null) {
+                Toast.makeText(
+                    this@AutofillPickerActivity,
+                    "该条目没有可填充的账号或密码",
+                    Toast.LENGTH_SHORT
+                ).show()
+                return@launch
+            }
+            val fillResponse = android.service.autofill.FillResponse.Builder()
+                .addDataset(dataset)
+                .build()
+            setResult(
+                RESULT_OK,
+                Intent().putExtra(AutofillManager.EXTRA_AUTHENTICATION_RESULT, fillResponse)
+            )
+            Toast.makeText(
+                this@AutofillPickerActivity,
+                "已选择账号，请点击建议完成填充",
+                Toast.LENGTH_SHORT
+            ).show()
+            finish()
         }
-        val fillResponse = android.service.autofill.FillResponse.Builder()
-            .addDataset(dataset)
-            .build()
-        setResult(
-            RESULT_OK,
-            Intent().putExtra(AutofillManager.EXTRA_AUTHENTICATION_RESULT, fillResponse)
-        )
-        Toast.makeText(this, "已选择账号，请点击建议完成填充", Toast.LENGTH_SHORT).show()
-        finish()
     }
 
     companion object {
@@ -183,24 +209,20 @@ class AutofillPickerActivity : FragmentActivity() {
 
 @Composable
 private fun PickerPane(
+    snapshot: VaultSnapshot,
     packageName: String?,
     webDomain: String?,
-    onPick: (Entry) -> Unit,
+    onPick: (EntryItem) -> Unit,
     onClose: () -> Unit
 ) {
-    val allEntries = remember { VaultRepository.allEntries() }
+    val allEntries = remember(snapshot) { snapshot.entries.sortedByOrder() }
     val matchedEntries = remember(allEntries, packageName, webDomain) {
         allEntries.filter { AutofillMatcher.matches(it, packageName, webDomain) }
     }
     var query by remember { mutableStateOf("") }
     val source = if (matchedEntries.isNotEmpty()) matchedEntries else allEntries
     val visible = remember(source, query) {
-        if (query.isBlank()) source
-        else source.filter {
-            it.title.contains(query, ignoreCase = true) ||
-                it.username.contains(query, ignoreCase = true) ||
-                it.url.contains(query, ignoreCase = true)
-        }
+        if (query.isBlank()) source else source.filter { it.matches(query) }
     }
 
     Column(
@@ -239,13 +261,13 @@ private fun PickerPane(
                 Text(
                     text = "选择要填充的账号",
                     style = MaterialTheme.typography.headlineSmall,
-                    color = androidx.compose.ui.graphics.Color.White
+                    color = Color.White
                 )
                 Spacer(Modifier.height(5.dp))
                 Text(
                     text = "为 ${packageName ?: webDomain ?: "当前应用"} 填充",
                     style = MaterialTheme.typography.labelMedium,
-                    color = androidx.compose.ui.graphics.Color.White.copy(alpha = 0.8f)
+                    color = Color.White.copy(alpha = 0.8f)
                 )
             }
         }
@@ -284,13 +306,10 @@ private fun PickerPane(
         } else {
             LazyColumn(
                 modifier = Modifier.weight(1f),
-                contentPadding = androidx.compose.foundation.layout.PaddingValues(
-                    top = 4.dp,
-                    bottom = 24.dp
-                ),
+                contentPadding = PaddingValues(top = 4.dp, bottom = 24.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                items(visible) { entry ->
+                items(visible, key = { it.id }) { entry ->
                     MijianCard(
                         onClick = { onPick(entry) },
                         contentPadding = 14.dp
@@ -298,6 +317,7 @@ private fun PickerPane(
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             EntryIcon(
                                 entry = entry,
+                                customIcons = snapshot.customIcons,
                                 size = 46.dp,
                                 corner = 14.dp
                             )

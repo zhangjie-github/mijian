@@ -42,7 +42,8 @@ data class WebDavConfig(
 data class RemoteFileInfo(
     val exists: Boolean,
     val lastModified: Long?,
-    val size: Long?
+    val size: Long?,
+    val etag: String? = null
 )
 
 data class RemoteEntry(
@@ -52,8 +53,13 @@ data class RemoteEntry(
     val size: Long?
 )
 
+sealed interface UploadResult {
+    data class Uploaded(val info: RemoteFileInfo) : UploadResult
+    data class PreconditionFailed(val message: String) : UploadResult
+}
+
 /**
- * 极简 WebDAV 客户端：支持 PROPFIND 浏览目录，以及 HEAD / GET / PUT 同步文件。
+ * 极简 WebDAV 客户端：支持 PROPFIND 浏览目录，以及 HEAD / GET / 条件 PUT 同步文件。
  *
  * 纯 JVM 实现，Android 与桌面端共用同一份代码。
  */
@@ -104,7 +110,7 @@ class WebDavClient {
         val url = fileUrl(config)
         val request = authorized(Request.Builder().url(url).head(), config).build()
         client.newCall(request).execute().use { response ->
-            if (response.code == 404) return RemoteFileInfo(false, null, null)
+            if (response.code == 404) return RemoteFileInfo(false, null, null, null)
             if (response.code == 405 || response.code == 501) {
                 return infoWithGet(config)
             }
@@ -114,7 +120,8 @@ class WebDavClient {
             return RemoteFileInfo(
                 exists = true,
                 lastModified = response.headers.getDate("Last-Modified")?.time,
-                size = response.header("Content-Length")?.toLongOrNull()
+                size = response.header("Content-Length")?.toLongOrNull(),
+                etag = normalizeEtag(response.header("ETag"))
             )
         }
     }
@@ -128,32 +135,88 @@ class WebDavClient {
             config
         ).build()
         client.newCall(request).execute().use { response ->
-            if (response.code == 404) return RemoteFileInfo(false, null, null)
+            if (response.code == 404) return RemoteFileInfo(false, null, null, null)
             if (!response.isSuccessful) throw IOException("HTTP ${response.code}")
             return RemoteFileInfo(
                 exists = true,
                 lastModified = response.headers.getDate("Last-Modified")?.time,
                 size = response.header("Content-Range")?.substringAfter('/')?.toLongOrNull()
-                    ?: response.header("Content-Length")?.toLongOrNull()
+                    ?: response.header("Content-Length")?.toLongOrNull(),
+                etag = normalizeEtag(response.header("ETag"))
             )
         }
     }
 
     fun download(config: WebDavConfig, target: File) {
+        downloadWithMetadata(config, target)
+    }
+
+    fun downloadWithMetadata(config: WebDavConfig, target: File): RemoteFileInfo {
         val request = authorized(Request.Builder().url(fileUrl(config)).get(), config).build()
         client.newCall(request).execute().use { response ->
             if (response.code == 404) throw IOException("云端文件不存在")
             if (!response.isSuccessful) throw IOException("下载失败：HTTP ${response.code}")
             val body = response.body ?: throw IOException("云端返回空内容")
             target.outputStream().use { output -> body.byteStream().copyTo(output) }
+            return RemoteFileInfo(
+                exists = true,
+                lastModified = response.headers.getDate("Last-Modified")?.time,
+                size = response.header("Content-Length")?.toLongOrNull() ?: target.length(),
+                etag = normalizeEtag(response.header("ETag"))
+            )
         }
     }
 
     fun upload(config: WebDavConfig, source: File) {
+        when (val result = uploadConditional(config, source, expectedEtag = null)) {
+            is UploadResult.Uploaded -> Unit
+            is UploadResult.PreconditionFailed -> throw IOException(result.message)
+        }
+    }
+
+    /**
+     * Uploads [source] to WebDAV, sending `If-Match` when [expectedEtag] is provided
+     * so concurrent remote updates fail closed with HTTP 412 instead of silently
+     * overwriting newer data.
+     */
+    fun uploadConditional(
+        config: WebDavConfig,
+        source: File,
+        expectedEtag: String? = null
+    ): UploadResult {
         val body = source.asRequestBody("application/octet-stream".toMediaType())
-        val request = authorized(Request.Builder().url(fileUrl(config)).put(body), config).build()
-        client.newCall(request).execute().use { response ->
-            if (!response.isSuccessful) throw IOException("上传失败：HTTP ${response.code}")
+        val builder = authorized(Request.Builder().url(fileUrl(config)).put(body), config)
+        val cleanEtag = normalizeEtag(expectedEtag)
+        if (cleanEtag != null) {
+            builder.header("If-Match", cleanEtag)
+        }
+        client.newCall(builder.build()).execute().use { response ->
+            if (response.code == 412) {
+                return UploadResult.PreconditionFailed("远端文件已被其他设备修改（HTTP 412）")
+            }
+            if (!response.isSuccessful) {
+                throw IOException("上传失败：HTTP ${response.code}")
+            }
+            val responseEtag = normalizeEtag(response.header("ETag"))
+            val responseLastMod = response.headers.getDate("Last-Modified")?.time
+            val info = if (responseEtag != null || responseLastMod != null) {
+                RemoteFileInfo(
+                    exists = true,
+                    lastModified = responseLastMod,
+                    size = source.length(),
+                    etag = responseEtag
+                )
+            } else {
+                runCatching { info(config) }.getOrElse {
+                    RemoteFileInfo(
+                        exists = true,
+                        lastModified = System.currentTimeMillis(),
+                        size = source.length(),
+                        etag = null
+                    )
+                }
+            }
+            return UploadResult.Uploaded(info)
         }
     }
 
@@ -165,6 +228,9 @@ class WebDavClient {
             "连接成功，云端尚无该文件，首次同步将上传"
         }
     }
+
+    private fun normalizeEtag(raw: String?): String? =
+        raw?.trim()?.takeIf { it.isNotEmpty() }
 
     private fun parseList(
         input: InputStream,

@@ -50,7 +50,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.mijian.keepass.AppViewModel
-import com.mijian.keepass.data.DatabaseRecord
+import com.mijian.keepass.platform.android.DatabaseRecord
 import com.mijian.keepass.ui.components.EntryAvatar
 import com.mijian.keepass.ui.components.IconCircleButton
 import com.mijian.keepass.ui.components.MijianCard

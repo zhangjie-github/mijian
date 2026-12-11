@@ -156,6 +156,33 @@ class VaultRepositoryTest {
     }
 
     @Test
+    fun `group create rename and delete roll back when saving fails`() = runTest {
+        val engine = FakeEngine()
+        val repository = VaultRepositoryImpl(engine)
+        repository.unlock(ref, UnlockCredential("secret".toCharArray()))
+
+        val created = repository.createGroup(null, "Work")
+        assertEquals(listOf("Work"), engine.groups.map { it.title })
+
+        val renamed = repository.renameGroup(created.id, "Finance")
+        assertEquals("Finance", renamed.title)
+
+        engine.failSave = true
+        assertIs<IOException>(runCatching { repository.createGroup(null, "Lost") }.exceptionOrNull())
+        assertEquals(1, engine.groups.size)
+
+        assertIs<IOException>(runCatching { repository.renameGroup(created.id, "Broken") }.exceptionOrNull())
+        assertEquals("Finance", engine.groups.single().title)
+
+        assertIs<IOException>(runCatching { repository.deleteGroup(created.id) }.exceptionOrNull())
+        assertEquals(1, engine.groups.size)
+
+        engine.failSave = false
+        repository.deleteGroup(created.id)
+        assertTrue(engine.groups.isEmpty())
+    }
+
+    @Test
     fun `snapshot reflects entry mutations`() = runTest {
         val repository = VaultRepositoryImpl(FakeEngine())
         repository.unlock(ref, UnlockCredential("secret".toCharArray()))
@@ -198,7 +225,9 @@ class VaultRepositoryTest {
         var seenPassword: CharArray? = null
         var lastOptions: SaveOptions? = null
         var lastBeforeCommit: (() -> Boolean)? = null
+        val groups = mutableListOf<GroupItem>()
         val entries = mutableListOf<EntryItem>()
+        private var nextGroupId = 1
         private var nextEntryId = 1
 
         override suspend fun unlock(
@@ -212,10 +241,15 @@ class VaultRepositoryTest {
         }
 
         override fun snapshot(session: VaultSession): VaultSnapshot =
-            VaultSnapshot(groups = emptyList(), entries = entries.toList())
+            VaultSnapshot(groups = groups.toList(), entries = entries.toList())
 
         override fun readPassword(session: VaultSession, entryId: String): CharArray? =
             entries.firstOrNull { it.id == entryId }?.let { "secret".toCharArray() }
+
+        override fun readExtraFields(session: VaultSession, entryId: String): List<FieldDraft> =
+            emptyList()
+
+        override fun readTotp(session: VaultSession, entryId: String): TotpCode? = null
 
         override fun createEntry(session: VaultSession, draft: EntryDraft): EntryMutation {
             val item = EntryItem(
@@ -265,6 +299,50 @@ class VaultRepositoryTest {
             val removed = entries.removeAt(index)
             return EntryMutation(removed) {
                 entries.add(index, removed)
+            }
+        }
+
+        override fun createGroup(
+            session: VaultSession,
+            parentGroupId: String?,
+            title: String,
+            standardIconId: Int?
+        ): GroupMutation {
+            val item = GroupItem(
+                id = "group-${nextGroupId++}",
+                title = title,
+                parentId = parentGroupId,
+                standardIconId = standardIconId ?: KeepassIcons.DEFAULT_FOLDER_ID,
+                customIconId = null,
+                tags = emptyList()
+            )
+            groups += item
+            return GroupMutation(item) {
+                groups.removeAll { it.id == item.id }
+            }
+        }
+
+        override fun renameGroup(
+            session: VaultSession,
+            groupId: String,
+            newTitle: String
+        ): GroupMutation {
+            val index = groups.indexOfFirst { it.id == groupId }
+            require(index >= 0) { "Group not found: $groupId" }
+            val old = groups[index]
+            val updated = old.copy(title = newTitle)
+            groups[index] = updated
+            return GroupMutation(updated) {
+                groups[index] = old
+            }
+        }
+
+        override fun deleteGroup(session: VaultSession, groupId: String): GroupMutation {
+            val index = groups.indexOfFirst { it.id == groupId }
+            require(index >= 0) { "Group not found: $groupId" }
+            val removed = groups.removeAt(index)
+            return GroupMutation(removed) {
+                groups.add(index, removed)
             }
         }
 

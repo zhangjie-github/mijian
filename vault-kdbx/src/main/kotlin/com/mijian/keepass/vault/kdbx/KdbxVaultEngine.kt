@@ -12,12 +12,17 @@ import com.kunzisoft.keepass.database.element.icon.IconImageStandard
 import com.kunzisoft.keepass.database.element.node.NodeIdUUID
 import com.kunzisoft.keepass.database.element.security.ProtectedString
 import com.mijian.keepass.core.io.AtomicFileWriter
+import com.mijian.keepass.core.vault.CustomFieldMeta
 import com.mijian.keepass.core.vault.DatabaseRef
 import com.mijian.keepass.core.vault.EntryDraft
 import com.mijian.keepass.core.vault.EntryItem
 import com.mijian.keepass.core.vault.EntryMutation
+import com.mijian.keepass.core.vault.FieldDraft
 import com.mijian.keepass.core.vault.GroupItem
+import com.mijian.keepass.core.vault.GroupMutation
+import com.mijian.keepass.core.vault.KeepassIcons
 import com.mijian.keepass.core.vault.SaveOptions
+import com.mijian.keepass.core.vault.TotpCode
 import com.mijian.keepass.core.vault.UnlockCredential
 import com.mijian.keepass.core.vault.VaultEngine
 import com.mijian.keepass.core.vault.VaultSession
@@ -97,11 +102,13 @@ class KdbxVaultEngine(
             group.getChildGroups().forEach { visit(it) }
         }
 
-        active.database.rootGroup?.let { visit(it) }
+        val root = active.database.rootGroup
+        root?.let { visit(it) }
         return VaultSnapshot(
             groups = groups,
             entries = entries,
-            customIcons = collectCustomIcons(active.database)
+            customIcons = collectCustomIcons(active.database),
+            rootGroupId = root?.nodeIdKDBX?.id?.toString()
         )
     }
 
@@ -230,10 +237,148 @@ class KdbxVaultEngine(
         }
     }
 
+    override fun createGroup(
+        session: VaultSession,
+        parentGroupId: String?,
+        title: String,
+        standardIconId: Int?
+    ): GroupMutation {
+        val trimmed = title.trim()
+        require(trimmed.isNotEmpty()) { "分组名称不能为空" }
+
+        val database = session.asKdbx().database
+        val parent = parentGroupId
+            ?.let { database.findGroup(it) }
+            ?: database.rootGroup
+            ?: throw IllegalStateException("数据库根分组不可用")
+
+        val group = database.createGroup()
+            ?: throw IllegalStateException("无法创建分组")
+        group.title = trimmed
+        group.icon = IconImage(IconImageStandard(standardIconId ?: KeepassIcons.DEFAULT_FOLDER_ID))
+        database.addGroupTo(group, parent)
+        group.touch(modified = true, touchParents = true)
+
+        return GroupMutation(group.toItem()) {
+            database.removeGroupFrom(group, parent)
+            parent.touch(modified = true, touchParents = true)
+        }
+    }
+
+    override fun renameGroup(
+        session: VaultSession,
+        groupId: String,
+        newTitle: String
+    ): GroupMutation {
+        val trimmed = newTitle.trim()
+        require(trimmed.isNotEmpty()) { "分组名称不能为空" }
+
+        val database = session.asKdbx().database
+        val group = database.findGroup(groupId)
+            ?: throw IllegalStateException("分组不存在")
+        val oldTitle = group.title
+
+        group.title = trimmed
+        database.updateGroup(group)
+        group.touch(modified = true, touchParents = true)
+
+        return GroupMutation(group.toItem()) {
+            group.title = oldTitle
+            database.updateGroup(group)
+            group.touch(modified = true, touchParents = true)
+        }
+    }
+
+    override fun deleteGroup(
+        session: VaultSession,
+        groupId: String
+    ): GroupMutation {
+        val database = session.asKdbx().database
+        val group = database.findGroup(groupId)
+            ?: throw IllegalStateException("分组不存在")
+        if (group.nodeId == database.rootGroup?.nodeId) {
+            throw IllegalArgumentException("不能删除根分组")
+        }
+        val parent = group.parent
+            ?: throw IllegalStateException("分组不属于任何父分组")
+
+        val groupPairs = mutableListOf<Pair<Group, Group>>()
+        val entryPairs = mutableListOf<Pair<Entry, Group>>()
+        fun collect(current: Group, currentParent: Group) {
+            groupPairs += current to currentParent
+            current.getChildEntries().toList().forEach { entry ->
+                entryPairs += entry to current
+            }
+            current.getChildGroups().toList().forEach { child ->
+                collect(child, current)
+            }
+        }
+        collect(group, parent)
+
+        val snapshotItem = group.toItem()
+        entryPairs.forEach { (entry, entryParent) ->
+            database.removeEntryFrom(entry, entryParent)
+        }
+        groupPairs.asReversed().forEach { (subGroup, subParent) ->
+            database.removeGroupFrom(subGroup, subParent)
+        }
+        parent.touch(modified = true, touchParents = true)
+
+        return GroupMutation(snapshotItem) {
+            groupPairs.forEach { (subGroup, subParent) ->
+                database.addGroupTo(subGroup, subParent)
+            }
+            entryPairs.forEach { (entry, entryParent) ->
+                database.addEntryTo(entry, entryParent)
+            }
+            parent.touch(modified = true, touchParents = true)
+        }
+    }
+
     override fun readPassword(session: VaultSession, entryId: String): CharArray? {
         val database = session.asKdbx().database
         val entry = database.findEntry(entryId) ?: return null
         return entry.password.copyOf()
+    }
+
+    override fun readExtraFields(session: VaultSession, entryId: String): List<FieldDraft> {
+        val database = session.asKdbx().database
+        val entry = database.findEntry(entryId) ?: return emptyList()
+        return ExtraFields.editable(entry).map { field ->
+            FieldDraft(
+                name = field.name,
+                value = field.protectedValue.toString(),
+                protected = field.protectedValue.isProtected
+            )
+        }
+    }
+
+    override fun readTotp(session: VaultSession, entryId: String): TotpCode? {
+        val database = session.asKdbx().database
+        val entry = database.findEntry(entryId) ?: return null
+        val otp = runCatching { entry.getOtpElement() }.getOrNull() ?: return null
+        return try {
+            val rawChars = runCatching { otp.token }.getOrNull() ?: return null
+            val formattedChars = runCatching { otp.tokenFormatted }.getOrNull()
+                ?: rawChars.copyOf()
+            val raw = rawChars.concatToString()
+            val formatted = formattedChars.concatToString()
+            rawChars.fill('\u0000')
+            formattedChars.fill('\u0000')
+            if (raw.isEmpty()) return null
+            val period = otp.period.coerceAtLeast(1)
+            val remaining = otp.secondsRemaining.coerceIn(0, period)
+            TotpCode(
+                token = raw,
+                formattedToken = formatted,
+                periodSeconds = period,
+                secondsRemaining = remaining,
+                issuer = otp.issuer.ifBlank { entry.title },
+                accountName = otp.name
+            )
+        } finally {
+            otp.clear()
+        }
     }
 
     override suspend fun save(
@@ -304,21 +449,42 @@ class KdbxVaultEngine(
         }
     }
 
-    private fun Entry.toItem(): EntryItem = EntryItem(
-        id = nodeId.id.toString(),
-        groupId = parent?.nodeIdKDBX?.id?.toString(),
-        title = title,
-        username = username,
-        url = url,
-        notes = notes,
-        tags = tags.toStringList(),
-        standardIconId = icon.standard.id,
-        customIconId = icon.custom.uuid
-            .takeIf { !icon.custom.isUnknown }
-            ?.toString(),
-        hasTotp = getOtpElement() != null,
-        isExpired = expires && expiryTime.isCurrentlyExpire()
-    )
+    private fun Entry.toItem(): EntryItem {
+        val editableMeta = ExtraFields.editable(this).map { field ->
+            val isProtected = field.protectedValue.isProtected
+            CustomFieldMeta(
+                name = field.name,
+                protected = isProtected,
+                plainValue = if (isProtected) null else field.protectedValue.toString()
+            )
+        }
+        val hints = getExtraFields()
+            .filterNot { it.protectedValue.isProtected }
+            .flatMap { field ->
+                listOf(field.name, field.protectedValue.toString())
+            }
+            .filter { it.isNotBlank() }
+
+        return EntryItem(
+            id = nodeId.id.toString(),
+            groupId = parent?.nodeIdKDBX?.id?.toString(),
+            title = title,
+            username = username,
+            url = url,
+            notes = notes,
+            tags = tags.toStringList(),
+            standardIconId = icon.standard.id,
+            customIconId = icon.custom.uuid
+                .takeIf { !icon.custom.isUnknown }
+                ?.toString(),
+            hasTotp = runCatching { getOtpElement() != null }.getOrDefault(false),
+            isExpired = expires && expiryTime.isCurrentlyExpire(),
+            creationTimeMillis = creationTime.toMilliseconds(),
+            lastModificationTimeMillis = lastModificationTime.toMilliseconds(),
+            extraFields = editableMeta,
+            autofillHints = hints
+        )
+    }
 
     private fun Group.toItem(): GroupItem = GroupItem(
         id = nodeIdKDBX.id.toString(),

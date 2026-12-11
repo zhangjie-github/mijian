@@ -63,15 +63,15 @@ import androidx.compose.ui.unit.dp
 import androidx.fragment.app.FragmentActivity
 import com.mijian.keepass.AppViewModel
 import com.mijian.keepass.BuildConfig
-import com.mijian.keepass.SyncMode
-import com.mijian.keepass.data.BiometricCredentialStore
-import com.mijian.keepass.data.VaultRepository
+import com.mijian.keepass.core.webdav.SyncDirection
 import com.mijian.keepass.core.webdav.WebDavConfig
+import com.mijian.keepass.platform.android.AndroidVaultSession
+import com.mijian.keepass.platform.android.BiometricCredentialStore
+import com.mijian.keepass.platform.android.BiometricUnlockHelper
 import com.mijian.keepass.ui.components.MainBottomBar
 import com.mijian.keepass.ui.components.MijianCard
 import com.mijian.keepass.ui.components.SectionHeader
 import com.mijian.keepass.ui.theme.backgroundBrush
-import com.mijian.keepass.util.BiometricUnlockHelper
 
 @Composable
 fun SettingsScreen(
@@ -286,7 +286,7 @@ fun SettingsScreen(
                                         viewModel.showMessage("请填写 http(s) 服务器地址")
                                     } else {
                                         viewModel.saveSyncConfig(config)
-                                        viewModel.sync(SyncMode.AUTO)
+                                        viewModel.sync(SyncDirection.AUTO)
                                     }
                                 }
                             )
@@ -300,7 +300,7 @@ fun SettingsScreen(
                                         viewModel.showMessage("请填写 http(s) 服务器地址")
                                     } else {
                                         viewModel.saveSyncConfig(config)
-                                        viewModel.sync(SyncMode.UPLOAD)
+                                        viewModel.sync(SyncDirection.UPLOAD)
                                     }
                                 }
                             )
@@ -314,10 +314,41 @@ fun SettingsScreen(
                                         viewModel.showMessage("请填写 http(s) 服务器地址")
                                     } else {
                                         viewModel.saveSyncConfig(config)
-                                        viewModel.sync(SyncMode.DOWNLOAD)
+                                        viewModel.sync(SyncDirection.DOWNLOAD)
                                     }
                                 }
                             )
+                        }
+                        viewModel.syncConflict?.let { conflict ->
+                            Spacer(Modifier.height(12.dp))
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(MaterialTheme.colorScheme.errorContainer)
+                                    .padding(12.dp)
+                            ) {
+                                Text(
+                                    text = conflict.message,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onErrorContainer
+                                )
+                                Spacer(Modifier.height(8.dp))
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    SettingsActionButton(
+                                        text = "覆盖云端",
+                                        icon = Icons.Rounded.CloudUpload,
+                                        enabled = !viewModel.syncBusy,
+                                        onClick = { viewModel.sync(SyncDirection.FORCE_UPLOAD) }
+                                    )
+                                    SettingsActionButton(
+                                        text = "使用云端",
+                                        icon = Icons.Rounded.CloudDownload,
+                                        enabled = !viewModel.syncBusy,
+                                        onClick = { viewModel.sync(SyncDirection.DOWNLOAD) }
+                                    )
+                                }
+                            }
                         }
                         if (viewModel.syncBusy) {
                             Spacer(Modifier.height(12.dp))
@@ -377,18 +408,12 @@ fun SettingsScreen(
                                         biometricEnabled = false
                                         viewModel.showMessage("指纹快速解锁已关闭")
                                     } else {
-                                        val session = VaultRepository.session
+                                        val credential = AndroidVaultSession.copyActiveCredential(record.id)
                                         val activity = context as? FragmentActivity
-                                        if (session == null || session.ref.id != record.id || activity == null) {
+                                        if (credential == null || activity == null) {
+                                            credential?.clear()
                                             viewModel.showMessage("请先解锁数据库")
                                         } else {
-                                            val credentialPassword =
-                                                session.credential.password?.copyOf() ?: charArrayOf()
-                                            val keyFile = session.credential.keyFileData?.copyOf()
-                                            val clear = {
-                                                credentialPassword.fill('\u0000')
-                                                keyFile?.fill(0)
-                                            }
                                             runCatching {
                                                 val cipher = biometricStore.prepareEncrypt(record.id)
                                                 BiometricUnlockHelper.authenticate(
@@ -400,8 +425,8 @@ fun SettingsScreen(
                                                         runCatching {
                                                             biometricStore.save(
                                                                 record.id,
-                                                                credentialPassword,
-                                                                keyFile,
+                                                                credential.password,
+                                                                credential.keyFileData,
                                                                 authenticated
                                                             )
                                                         }.onSuccess {
@@ -412,19 +437,19 @@ fun SettingsScreen(
                                                                 "启用失败：${it.message ?: "无法保存凭据"}"
                                                             )
                                                         }
-                                                        clear()
+                                                        credential.clear()
                                                     },
                                                     onError = { message ->
                                                         viewModel.showMessage("启用失败：$message")
-                                                        clear()
+                                                        credential.clear()
                                                     },
                                                     onCancel = {
                                                         biometricEnabled = false
-                                                        clear()
+                                                        credential.clear()
                                                     }
                                                 )
                                             }.onFailure {
-                                                clear()
+                                                credential.clear()
                                                 viewModel.showMessage(
                                                     "启用失败：${it.message ?: "设备不支持指纹"} "
                                                 )

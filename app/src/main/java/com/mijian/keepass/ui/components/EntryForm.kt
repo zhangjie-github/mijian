@@ -17,7 +17,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -56,11 +55,10 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
-import com.kunzisoft.keepass.database.element.Entry
-import com.kunzisoft.keepass.database.element.Field
-import com.kunzisoft.keepass.database.element.Group
-import com.kunzisoft.keepass.database.element.icon.IconImageStandard
-import com.kunzisoft.keepass.database.element.security.ProtectedString
+import com.mijian.keepass.core.vault.EntryItem
+import com.mijian.keepass.core.vault.FieldDraft
+import com.mijian.keepass.core.vault.GroupItem
+import com.mijian.keepass.core.vault.KeepassIcons
 
 data class CustomFieldDraft(
     val id: Long,
@@ -69,9 +67,9 @@ data class CustomFieldDraft(
     val protect: Boolean
 )
 
-fun List<CustomFieldDraft>.toExtraFields(): List<Field> =
+fun List<CustomFieldDraft>.toFieldDrafts(): List<FieldDraft> =
     filterNot { it.name.isBlank() && it.value.isBlank() }
-        .map { Field(it.name.trim(), ProtectedString(it.protect, it.value)) }
+        .map { FieldDraft(name = it.name.trim(), value = it.value, protected = it.protect) }
 
 /**
  * 条目编辑表单，新建与编辑共用。
@@ -93,15 +91,20 @@ fun EntryForm(
     onIconChange: (Int) -> Unit,
     extraFields: List<CustomFieldDraft>,
     onExtraFieldsChange: (List<CustomFieldDraft>) -> Unit,
-    groups: List<Group>,
-    selectedGroup: Group?,
-    onSelectGroup: (Group?) -> Unit,
-    previewEntry: Entry? = null,
+    groups: List<GroupItem>,
+    selectedGroupId: String?,
+    onSelectGroup: (String?) -> Unit,
+    previewEntry: EntryItem? = null,
+    customIcons: Map<String, ByteArray> = emptyMap(),
     modifier: Modifier = Modifier
 ) {
     var showPassword by remember { mutableStateOf(false) }
     var showGenerator by remember { mutableStateOf(false) }
     var showIconPicker by remember { mutableStateOf(false) }
+
+    val selectedGroupTitle = remember(groups, selectedGroupId) {
+        groups.firstOrNull { it.id == selectedGroupId }?.title
+    }
 
     Column(modifier = modifier) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -111,7 +114,12 @@ fun EntryForm(
                     .clickable { showIconPicker = true }
             ) {
                 if (previewEntry != null) {
-                    EntryIcon(entry = previewEntry, size = 56.dp, corner = 18.dp)
+                    EntryIcon(
+                        entry = previewEntry,
+                        customIcons = customIcons,
+                        size = 56.dp,
+                        corner = 18.dp
+                    )
                 } else {
                     EntryAvatar(
                         title = title,
@@ -147,7 +155,7 @@ fun EntryForm(
                 )
                 Spacer(Modifier.height(3.dp))
                 Text(
-                    text = username.ifBlank { selectedGroup?.title ?: "未选择分组" },
+                    text = username.ifBlank { selectedGroupTitle ?: "未选择分组" },
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
@@ -294,11 +302,11 @@ fun EntryForm(
                 contentPadding = PaddingValues(vertical = 2.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                items(groups) { item ->
+                items(groups, key = { it.id }) { item ->
                     GroupPill(
                         text = item.title.ifBlank { "未命名分组" },
-                        selected = selectedGroup?.nodeId == item.nodeId,
-                        onClick = { onSelectGroup(item) }
+                        selected = selectedGroupId == item.id,
+                        onClick = { onSelectGroup(item.id) }
                     )
                 }
             }
@@ -363,7 +371,7 @@ private fun IconPickerDialog(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    items(IconImageStandard.NUMBER_STANDARD_ICONS) { id ->
+                    items(KeepassIcons.STANDARD_COUNT) { id ->
                         IconChoice(
                             id = id,
                             selected = id == selectedId,

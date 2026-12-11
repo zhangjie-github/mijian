@@ -82,9 +82,49 @@ class VaultRepositoryImpl(
         }
     }
 
+    override suspend fun createGroup(
+        parentGroupId: String?,
+        title: String,
+        standardIconId: Int?
+    ): GroupItem = mutateGroup { session ->
+        engine.createGroup(session, parentGroupId, title, standardIconId)
+    }
+
+    override suspend fun renameGroup(groupId: String, newTitle: String): GroupItem =
+        mutateGroup { session ->
+            engine.renameGroup(session, groupId, newTitle)
+        }
+
+    override suspend fun deleteGroup(groupId: String) {
+        mutex.withLock {
+            val session = current ?: throw IllegalStateException("数据库尚未解锁")
+            val expectedGeneration = generation
+            val mutation = engine.deleteGroup(session, groupId)
+            try {
+                engine.save(session, SaveOptions()) {
+                    generation == expectedGeneration && current === session
+                }
+                mutation.commit()
+            } catch (error: Exception) {
+                runCatching { mutation.rollback() }
+                throw error
+            }
+        }
+    }
+
     override suspend fun readPassword(entryId: String): CharArray? = mutex.withLock {
         val session = current ?: throw IllegalStateException("数据库尚未解锁")
         engine.readPassword(session, entryId)
+    }
+
+    override suspend fun readExtraFields(entryId: String): List<FieldDraft> = mutex.withLock {
+        val session = current ?: throw IllegalStateException("数据库尚未解锁")
+        engine.readExtraFields(session, entryId)
+    }
+
+    override suspend fun readTotp(entryId: String): TotpCode? = mutex.withLock {
+        val session = current ?: throw IllegalStateException("数据库尚未解锁")
+        engine.readTotp(session, entryId)
     }
 
     private suspend fun mutateEntry(
@@ -111,6 +151,25 @@ class VaultRepositoryImpl(
         } finally {
             draft.close()
         }
+    }
+
+    private suspend fun mutateGroup(
+        block: (VaultSession) -> GroupMutation
+    ): GroupItem = mutex.withLock {
+        val session = current ?: throw IllegalStateException("数据库尚未解锁")
+        val expectedGeneration = generation
+        val mutation = block(session)
+        try {
+            engine.save(session, SaveOptions()) {
+                generation == expectedGeneration && current === session
+            }
+            mutation.commit()
+        } catch (error: Exception) {
+            runCatching { mutation.rollback() }
+            throw error
+        }
+        mutation.item
+            ?: throw IllegalStateException("分组操作未返回结果")
     }
 
     override suspend fun save(session: VaultSession, options: SaveOptions) {

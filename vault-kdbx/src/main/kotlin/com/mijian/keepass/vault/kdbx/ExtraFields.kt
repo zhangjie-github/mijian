@@ -1,7 +1,8 @@
 package com.mijian.keepass.vault.kdbx
 
+import com.kunzisoft.keepass.database.element.Entry
 import com.kunzisoft.keepass.database.element.Field
-import java.util.Locale
+import com.mijian.keepass.core.vault.CustomFieldValidator
 
 /**
  * 自定义字段的分类与保留名判断。
@@ -9,20 +10,10 @@ import java.util.Locale
  */
 object ExtraFields {
 
-    private val standardNames = setOf("title", "username", "password", "url", "notes")
+    fun isReserved(name: String): Boolean = CustomFieldValidator.isReserved(name)
 
-    fun isReserved(name: String): Boolean {
-        val key = name.trim().lowercase(Locale.ROOT)
-        return key.startsWith("otp") ||
-            key.startsWith("totp") ||
-            key.startsWith("hmacotp") ||
-            key.startsWith("timeotp") ||
-            key.startsWith("kp2a_url")
-    }
+    fun isStandard(name: String): Boolean = CustomFieldValidator.isStandard(name)
 
-    fun isStandard(name: String): Boolean =
-        name.trim().lowercase(Locale.ROOT) in standardNames
-
-    fun editable(entry: com.kunzisoft.keepass.database.element.Entry): List<Field> =
+    fun editable(entry: Entry): List<Field> =
         entry.getExtraFields().filterNot { isReserved(it.name) }
 }

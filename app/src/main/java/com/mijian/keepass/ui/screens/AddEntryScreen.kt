@@ -32,38 +32,38 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.unit.dp
-import com.kunzisoft.keepass.database.element.Group
-import com.kunzisoft.keepass.database.element.icon.IconImageStandard
 import com.mijian.keepass.AppViewModel
+import com.mijian.keepass.core.vault.KeepassIcons
 import com.mijian.keepass.ui.components.CustomFieldDraft
 import com.mijian.keepass.ui.components.EntryForm
 import com.mijian.keepass.ui.components.GradientButton
-import com.mijian.keepass.ui.components.toExtraFields
 import com.mijian.keepass.ui.components.IconCircleButton
+import com.mijian.keepass.ui.components.toFieldDrafts
 import com.mijian.keepass.ui.theme.backgroundBrush
 
 /**
  * 新建条目表单。保存成功后由 ViewModel 切回密码库并刷新列表。
  */
 @Composable
-fun AddEntryScreen(viewModel: AppViewModel, group: Group?) {
+fun AddEntryScreen(viewModel: AppViewModel, groupId: String?) {
     var title by remember { mutableStateOf("") }
     var username by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
     var url by remember { mutableStateOf("") }
     var notes by remember { mutableStateOf("") }
-    var iconId by remember { mutableStateOf(IconImageStandard.KEY_ID) }
+    var iconId by remember { mutableStateOf(KeepassIcons.DEFAULT_KEY_ID) }
     var extraFields by remember { mutableStateOf<List<CustomFieldDraft>>(emptyList()) }
 
-    val candidates = remember(viewModel.groups, group) {
-        val list = viewModel.groups.toMutableList()
-        if (group != null && list.none { it.nodeId == group.nodeId }) {
-            list.add(0, group)
+    val snapshot = viewModel.snapshot
+    val candidates = remember(snapshot, groupId) {
+        val list = snapshot?.nonRootGroups().orEmpty().toMutableList()
+        if (groupId != null && list.none { it.id == groupId }) {
+            snapshot?.groupById(groupId)?.let { list.add(0, it) }
         }
         list
     }
-    var targetGroup by remember(group) {
-        mutableStateOf(group ?: candidates.firstOrNull())
+    var targetGroupId by remember(groupId) {
+        mutableStateOf(groupId ?: candidates.firstOrNull()?.id)
     }
 
     val canSave = title.isNotBlank() && !viewModel.saving
@@ -119,8 +119,8 @@ fun AddEntryScreen(viewModel: AppViewModel, group: Group?) {
                 extraFields = extraFields,
                 onExtraFieldsChange = { extraFields = it },
                 groups = candidates,
-                selectedGroup = targetGroup,
-                onSelectGroup = { targetGroup = it }
+                selectedGroupId = targetGroupId,
+                onSelectGroup = { targetGroupId = it }
             )
             Spacer(Modifier.height(24.dp))
         }
@@ -135,17 +135,16 @@ fun AddEntryScreen(viewModel: AppViewModel, group: Group?) {
                 text = if (viewModel.saving) "保存中…" else "保存条目",
                 enabled = canSave,
                 onClick = {
-                    // 收起软键盘，避免保存后切回列表时键盘仍然悬挂
                     focusManager.clearFocus()
                     viewModel.addEntry(
-                        group = targetGroup,
+                        groupId = targetGroupId,
                         title = title,
                         username = username,
                         password = password.toCharArray(),
                         url = url,
                         notes = notes,
                         iconId = iconId,
-                        extraFields = extraFields.toExtraFields()
+                        extraFields = extraFields.toFieldDrafts()
                     )
                 }
             )

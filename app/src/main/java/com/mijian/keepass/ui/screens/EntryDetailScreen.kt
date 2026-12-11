@@ -45,9 +45,9 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -60,41 +60,56 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.kunzisoft.keepass.database.element.Entry
-import com.kunzisoft.keepass.database.element.Field
 import com.mijian.keepass.AppViewModel
-import com.mijian.keepass.vault.kdbx.ExtraFields
+import com.mijian.keepass.core.vault.EntryItem
+import com.mijian.keepass.core.vault.FieldDraft
+import com.mijian.keepass.core.vault.TotpCode
+import com.mijian.keepass.platform.android.ClipboardHelper
 import com.mijian.keepass.ui.components.EntryIcon
 import com.mijian.keepass.ui.components.IconCircleButton
 import com.mijian.keepass.ui.components.MijianCard
-import com.mijian.keepass.ui.theme.BrandGradient
 import com.mijian.keepass.ui.theme.BrandGradientBlue
 import com.mijian.keepass.ui.theme.backgroundBrush
-import com.mijian.keepass.util.ClipboardHelper
 import com.mijian.keepass.util.Formats
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 @Composable
-fun EntryDetailScreen(viewModel: AppViewModel, entry: Entry) {
+fun EntryDetailScreen(viewModel: AppViewModel, entryId: String) {
+    val snapshot = viewModel.snapshot
+    val entry = snapshot?.entryById(entryId)
+    if (entry == null) {
+        LaunchedEffect(entryId) { viewModel.goBack() }
+        return
+    }
+
     val context = LocalContext.current
-    var tick by remember { mutableIntStateOf(0) }
-    var showDeleteDialog by remember(entry) { mutableStateOf(false) }
-    LaunchedEffect(entry) {
+    val scope = rememberCoroutineScope()
+    var showDeleteDialog by remember(entry.id) { mutableStateOf(false) }
+    var otp by remember(entry.id) { mutableStateOf<TotpCode?>(null) }
+    var extraFields by remember(entry.id, entry.lastModificationTimeMillis) {
+        mutableStateOf<List<FieldDraft>>(emptyList())
+    }
+
+    LaunchedEffect(entry.id, entry.hasTotp) {
+        if (!entry.hasTotp) {
+            otp = null
+            return@LaunchedEffect
+        }
         while (true) {
+            otp = viewModel.readTotp(entry.id)
             delay(1_000)
-            tick++
         }
     }
 
-    val otp = remember(entry, tick) {
-        runCatching { entry.getOtpElement() }.getOrNull()
+    LaunchedEffect(entry.id, entry.lastModificationTimeMillis) {
+        extraFields = viewModel.readExtraFields(entry.id)
+            .filter { it.name.isNotBlank() || it.value.isNotBlank() }
     }
-    val otpToken = remember(otp, tick) {
-        runCatching { otp?.tokenFormatted?.concatToString() }.getOrNull().orEmpty()
+
+    val groupTitle = remember(snapshot, entry.groupId) {
+        entry.groupId?.let { snapshot.groupById(it)?.title?.ifBlank { "未分组" } } ?: "未分组"
     }
-    val otpProgress = if (otp != null && otp.period > 0) {
-        (otp.secondsRemaining.toFloat() / otp.period).coerceIn(0f, 1f)
-    } else 0f
 
     val copy: (String, Boolean, String) -> Unit = { text, sensitive, label ->
         if (text.isEmpty()) {
@@ -131,7 +146,7 @@ fun EntryDetailScreen(viewModel: AppViewModel, entry: Entry) {
             IconCircleButton(
                 icon = Icons.Rounded.Edit,
                 contentDescription = "编辑条目",
-                onClick = { viewModel.openEditEntry(entry) },
+                onClick = { viewModel.openEditEntry(entry.id) },
                 tint = MaterialTheme.colorScheme.primary,
                 background = MaterialTheme.colorScheme.primary.copy(alpha = 0.1f)
             )
@@ -151,12 +166,24 @@ fun EntryDetailScreen(viewModel: AppViewModel, entry: Entry) {
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp)
         ) {
-            EntryHero(entry)
+            EntryHero(entry = entry, groupTitle = groupTitle, customIcons = snapshot.customIcons)
             Spacer(Modifier.height(16.dp))
 
             CredentialCard(
                 entry = entry,
+                onReadPassword = { viewModel.readPassword(entry.id) },
                 onCopy = copy,
+                onCopyPassword = {
+                    scope.launch {
+                        val chars = viewModel.readPassword(entry.id)
+                        val password = chars?.let {
+                            val text = it.concatToString()
+                            it.fill('\u0000')
+                            text
+                        }.orEmpty()
+                        copy(password, true, "密码")
+                    }
+                },
                 onOpenUrl = {
                     val url = normalizeUrl(entry.url)
                     if (url != null) {
@@ -171,16 +198,21 @@ fun EntryDetailScreen(viewModel: AppViewModel, entry: Entry) {
                 }
             )
 
-            if (otp != null) {
+            otp?.let { currentOtp ->
+                val progress = if (currentOtp.periodSeconds > 0) {
+                    (currentOtp.secondsRemaining.toFloat() / currentOtp.periodSeconds).coerceIn(0f, 1f)
+                } else {
+                    0f
+                }
                 Spacer(Modifier.height(14.dp))
                 OtpCard(
-                    token = otpToken,
-                    progress = otpProgress,
-                    secondsRemaining = otp.secondsRemaining,
-                    issuer = otp.issuer.ifBlank { entry.title },
-                    name = otp.name,
+                    token = currentOtp.formattedToken,
+                    progress = progress,
+                    secondsRemaining = currentOtp.secondsRemaining,
+                    issuer = currentOtp.issuer.ifBlank { entry.title },
+                    name = currentOtp.accountName,
                     onCopy = {
-                        copy(otpToken.replace(" ", ""), true, "验证码")
+                        copy(currentOtp.token, true, "验证码")
                     }
                 )
             }
@@ -201,19 +233,13 @@ fun EntryDetailScreen(viewModel: AppViewModel, entry: Entry) {
                 }
             }
 
-            val extraFields = remember(entry) {
-                entry.getExtraFields().filter {
-                    (it.protectedValue.toString().isNotBlank() || it.name.isNotBlank()) &&
-                        !ExtraFields.isReserved(it.name)
-                }
-            }
             if (extraFields.isNotEmpty()) {
                 Spacer(Modifier.height(14.dp))
                 ExtraFieldsCard(fields = extraFields, onCopy = copy)
             }
 
             Spacer(Modifier.height(14.dp))
-            MetadataCard(entry)
+            MetadataCard(entry = entry, groupTitle = groupTitle)
 
             Spacer(Modifier.height(14.dp))
             DeleteEntryButton(
@@ -287,8 +313,12 @@ private fun DeleteEntryButton(enabled: Boolean, onClick: () -> Unit) {
 }
 
 @Composable
-private fun EntryHero(entry: Entry) {
-    val tags = remember(entry) { entry.tags.toStringList() }
+private fun EntryHero(
+    entry: EntryItem,
+    groupTitle: String,
+    customIcons: Map<String, ByteArray>
+) {
+    val tags = entry.tags
     Box(
         modifier = Modifier
             .fillMaxWidth()
@@ -305,6 +335,7 @@ private fun EntryHero(entry: Entry) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 EntryIcon(
                     entry = entry,
+                    customIcons = customIcons,
                     size = 64.dp,
                     corner = 20.dp
                 )
@@ -319,7 +350,7 @@ private fun EntryHero(entry: Entry) {
                     )
                     Spacer(Modifier.height(5.dp))
                     Text(
-                        text = entry.parent?.title?.ifBlank { "未分组" } ?: "未分组",
+                        text = groupTitle,
                         style = MaterialTheme.typography.labelMedium,
                         color = Color.White.copy(alpha = 0.8f)
                     )
@@ -347,12 +378,16 @@ private fun EntryHero(entry: Entry) {
 
 @Composable
 private fun CredentialCard(
-    entry: Entry,
+    entry: EntryItem,
+    onReadPassword: suspend () -> CharArray?,
     onCopy: (String, Boolean, String) -> Unit,
+    onCopyPassword: () -> Unit,
     onOpenUrl: () -> Unit
 ) {
-    var revealPassword by remember(entry) { mutableStateOf(false) }
-    val password = String(entry.password)
+    var revealedPassword by remember(entry.id, entry.lastModificationTimeMillis) {
+        mutableStateOf<String?>(null)
+    }
+    val scope = rememberCoroutineScope()
 
     MijianCard(contentPadding = 0.dp) {
         Column {
@@ -379,9 +414,9 @@ private fun CredentialCard(
                     Spacer(Modifier.height(5.dp))
                     Text(
                         text = when {
-                            password.isEmpty() -> "未填写"
-                            revealPassword -> password
-                            else -> "•".repeat(password.length.coerceIn(6, 16))
+                            revealedPassword == null -> "••••••••••"
+                            revealedPassword!!.isEmpty() -> "未填写"
+                            else -> revealedPassword!!
                         },
                         style = MaterialTheme.typography.bodyLarge.copy(
                             fontFamily = FontFamily.Monospace,
@@ -392,16 +427,29 @@ private fun CredentialCard(
                     )
                 }
                 IconCircleButton(
-                    icon = if (revealPassword) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
-                    contentDescription = if (revealPassword) "隐藏密码" else "显示密码",
-                    onClick = { revealPassword = !revealPassword },
+                    icon = if (revealedPassword != null) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                    contentDescription = if (revealedPassword != null) "隐藏密码" else "显示密码",
+                    onClick = {
+                        if (revealedPassword != null) {
+                            revealedPassword = null
+                        } else {
+                            scope.launch {
+                                val chars = onReadPassword()
+                                revealedPassword = chars?.let {
+                                    val text = it.concatToString()
+                                    it.fill('\u0000')
+                                    text
+                                }.orEmpty()
+                            }
+                        }
+                    },
                     size = 36.dp
                 )
                 Spacer(Modifier.width(8.dp))
                 IconCircleButton(
                     icon = Icons.Rounded.ContentCopy,
                     contentDescription = "复制密码",
-                    onClick = { onCopy(password, true, "密码") },
+                    onClick = onCopyPassword,
                     tint = MaterialTheme.colorScheme.primary,
                     background = MaterialTheme.colorScheme.primary.copy(alpha = 0.1f),
                     size = 36.dp
@@ -462,7 +510,7 @@ private fun CredentialCard(
                         .weight(1f)
                         .clip(RoundedCornerShape(14.dp))
                         .background(Brush.linearGradient(BrandGradientBlue))
-                        .clickable { onCopy(password, true, "密码") }
+                        .clickable(onClick = onCopyPassword)
                         .padding(vertical = 12.dp),
                     horizontalArrangement = Arrangement.Center,
                     verticalAlignment = Alignment.CenterVertically
@@ -517,7 +565,7 @@ private fun OtpCard(
     name: String,
     onCopy: () -> Unit
 ) {
-    MijianCard(contentPadding = 18.dp) {
+    MijianCard(onClick = onCopy, contentPadding = 18.dp) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(modifier = Modifier.weight(1f)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -529,7 +577,7 @@ private fun OtpCard(
                     )
                     Spacer(Modifier.width(6.dp))
                     Text(
-                        text = "一次性验证码",
+                        text = "一次性验证码（点击复制）",
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -570,7 +618,7 @@ private fun OtpCard(
 
 @Composable
 private fun ExtraFieldsCard(
-    fields: List<Field>,
+    fields: List<FieldDraft>,
     onCopy: (String, Boolean, String) -> Unit
 ) {
     MijianCard(contentPadding = 0.dp) {
@@ -592,11 +640,11 @@ private fun ExtraFieldsCard(
 
 @Composable
 private fun ExtraFieldRow(
-    field: Field,
+    field: FieldDraft,
     onCopy: (String, Boolean, String) -> Unit
 ) {
-    var revealed by remember(field) { mutableStateOf(!field.protectedValue.isProtected) }
-    val value = field.protectedValue.toString()
+    var revealed by remember(field) { mutableStateOf(!field.protected) }
+    val value = field.value
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -615,7 +663,7 @@ private fun ExtraFieldRow(
                 style = MaterialTheme.typography.bodyMedium
             )
         }
-        if (field.protectedValue.isProtected) {
+        if (field.protected) {
             IconCircleButton(
                 icon = if (revealed) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
                 contentDescription = "显示字段",
@@ -627,24 +675,22 @@ private fun ExtraFieldRow(
         IconCircleButton(
             icon = Icons.Rounded.ContentCopy,
             contentDescription = "复制字段",
-            onClick = { onCopy(value, field.protectedValue.isProtected, field.name) },
+            onClick = { onCopy(value, field.protected, field.name) },
             size = 34.dp
         )
     }
 }
 
 @Composable
-private fun MetadataCard(entry: Entry) {
-    val modified = entry.lastModificationTime.toMilliseconds()
-    val created = entry.creationTime.toMilliseconds()
+private fun MetadataCard(entry: EntryItem, groupTitle: String) {
     MijianCard(contentPadding = 18.dp) {
         Text(text = "详细信息", style = MaterialTheme.typography.titleSmall)
         Spacer(Modifier.height(12.dp))
-        MetaRow(label = "创建时间", value = Formats.date(created))
+        MetaRow(label = "创建时间", value = Formats.date(entry.creationTimeMillis))
         Spacer(Modifier.height(8.dp))
-        MetaRow(label = "最后修改", value = Formats.date(modified))
+        MetaRow(label = "最后修改", value = Formats.date(entry.lastModificationTimeMillis))
         Spacer(Modifier.height(8.dp))
-        MetaRow(label = "所属分组", value = entry.parent?.title?.ifBlank { "未分组" } ?: "未分组")
+        MetaRow(label = "所属分组", value = groupTitle)
     }
 }
 

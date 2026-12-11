@@ -4,15 +4,15 @@ import android.app.PendingIntent
 import android.content.Intent
 import android.os.Build
 import android.os.CancellationSignal
+import android.service.autofill.AutofillService
+import android.service.autofill.Dataset
 import android.service.autofill.FillCallback
 import android.service.autofill.FillRequest
 import android.service.autofill.FillResponse
 import android.service.autofill.SaveCallback
 import android.service.autofill.SaveRequest
 import android.widget.RemoteViews
-import com.mijian.keepass.R
-import com.mijian.keepass.data.VaultRepository
-import android.service.autofill.AutofillService
+import com.mijian.keepass.platform.android.AndroidVaultSession
 
 class KeepassAutofillService : AutofillService() {
 
@@ -34,11 +34,11 @@ class KeepassAutofillService : AutofillService() {
             }
 
             val response = FillResponse.Builder()
-            val session = VaultRepository.session
+            val snapshot = AndroidVaultSession.snapshotOrNullBlocking()
 
-            if (session != null) {
-                val matched = AutofillMatcher.findMatches(form.packageName, form.webDomain)
-                val candidates = if (matched.isNotEmpty()) matched else VaultRepository.allEntries()
+            if (snapshot != null) {
+                val matched = AutofillMatcher.findMatches(snapshot, form.packageName, form.webDomain)
+                val candidates = if (matched.isNotEmpty()) matched else snapshot.entries
                 if (candidates.isEmpty()) {
                     callback.onSuccess(null)
                     return
@@ -52,9 +52,14 @@ class KeepassAutofillService : AutofillService() {
                     }
                     .take(8)
                     .forEach { entry ->
-                        AutofillDatasetFactory.build(this, entry, form.fields)?.let {
-                            response.addDataset(it)
-                            added++
+                        val password = AndroidVaultSession.readPasswordBlocking(entry.id)
+                        try {
+                            AutofillDatasetFactory.build(this, entry, password, form.fields)?.let {
+                                response.addDataset(it)
+                                added++
+                            }
+                        } finally {
+                            password?.fill('\u0000')
                         }
                     }
                 if (added == 0) {
@@ -89,7 +94,7 @@ class KeepassAutofillService : AutofillService() {
                     "解锁密鉴",
                     "点击选择账号并填充"
                 )
-                val authDataset = android.service.autofill.Dataset.Builder(presentation).apply {
+                val authDataset = Dataset.Builder(presentation).apply {
                     form.fields.forEach { field ->
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                             setField(field.id, null)
