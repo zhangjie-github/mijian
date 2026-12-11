@@ -41,12 +41,16 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.mijian.keepass.core.io.AtomicFileWriter
 import com.mijian.keepass.core.webdav.RemoteEntry
+import com.mijian.keepass.core.webdav.SyncBaseline
 import com.mijian.keepass.core.webdav.WebDavClient
 import com.mijian.keepass.core.webdav.WebDavConfig
+import com.mijian.keepass.core.webdav.WebDavSyncService
 import com.mijian.keepass.platform.desktop.DesktopPaths
 import com.mijian.keepass.platform.desktop.WebDavConnection
 import com.mijian.keepass.platform.desktop.WebDavSettingsStore
+import com.mijian.keepass.platform.desktop.WebDavSyncStateStore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -55,10 +59,11 @@ import java.io.File
 @Composable
 fun WebDavScreen(
     onBack: () -> Unit,
-    onOpenFile: (File, WebDavConfig) -> Unit
+    onOpenFile: (File, WebDavConfig, SyncBaseline) -> Unit
 ) {
     val client = remember { WebDavClient() }
     val store = remember { WebDavSettingsStore() }
+    val syncStateStore = remember { WebDavSyncStateStore() }
     val saved = remember { store.load() }
 
     var server by remember { mutableStateOf(saved?.serverUrl.orEmpty()) }
@@ -101,12 +106,27 @@ fun WebDavScreen(
             error = null
             try {
                 val config = WebDavConfig(server.trim(), entry.path, username.trim(), password)
-                val target = File(
-                    DesktopPaths.cacheDir.resolve("webdav").apply { mkdirs() },
-                    entry.name
-                )
-                withContext(Dispatchers.IO) { client.download(config, target) }
-                onOpenFile(target, config)
+                val cacheDir = DesktopPaths.cacheDir.resolve("webdav").apply { mkdirs() }
+                val target = File(cacheDir, entry.name)
+                val temp = File(cacheDir, ".dl_${System.currentTimeMillis()}_${entry.name}.tmp")
+                val baseline = withContext(Dispatchers.IO) {
+                    try {
+                        val remoteInfo = client.downloadWithMetadata(config, temp)
+                        if (!WebDavSyncService.isKdbxFile(temp)) {
+                            throw java.io.IOException("云端文件不是有效的 KDBX 数据库")
+                        }
+                        AtomicFileWriter.write(target.toPath()) { output ->
+                            temp.inputStream().use { it.copyTo(output) }
+                        }
+                        target.setLastModified(remoteInfo.lastModified ?: System.currentTimeMillis())
+                        WebDavSyncService.createBaseline(target, remoteInfo).also {
+                            syncStateStore.save(config.fullUrl, it)
+                        }
+                    } finally {
+                        if (temp.exists()) temp.delete()
+                    }
+                }
+                onOpenFile(target, config, baseline)
             } catch (t: Throwable) {
                 error = t.message ?: "下载失败"
             } finally {

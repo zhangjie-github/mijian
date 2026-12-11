@@ -1,5 +1,5 @@
 plugins {
-    kotlin("jvm")
+    alias(libs.plugins.kotlin.jvm)
 }
 
 java {
@@ -16,11 +16,12 @@ kotlin {
 dependencies {
     api(project(":core"))
     api(project(":vault-kdbx"))
-    implementation("net.java.dev.jna:jna-platform:5.14.0")
+    implementation(libs.jna.platform)
 
+    testRuntimeOnly(project(":crypto-bc"))
     testImplementation(kotlin("test-junit5"))
-    testImplementation("org.junit.jupiter:junit-jupiter:5.10.2")
-    testRuntimeOnly("org.junit.platform:junit-platform-launcher")
+    testImplementation(libs.junit.jupiter)
+    testRuntimeOnly(libs.junit.platform.launcher)
 }
 
 tasks.test {

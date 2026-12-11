@@ -68,6 +68,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -75,31 +76,46 @@ import androidx.compose.ui.window.Window
 import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberWindowState
 import com.mijian.keepass.core.security.PasswordGenerator
+import com.mijian.keepass.core.vault.CustomFieldValidator
 import com.mijian.keepass.core.vault.DatabaseRef
 import com.mijian.keepass.core.vault.EntryDraft
 import com.mijian.keepass.core.vault.EntryItem
+import com.mijian.keepass.core.vault.EntrySortOrder
+import com.mijian.keepass.core.vault.FieldDraft
+import com.mijian.keepass.core.vault.GroupItem
+import com.mijian.keepass.core.vault.TotpCode
 import com.mijian.keepass.core.vault.UnlockCredential
 import com.mijian.keepass.core.vault.VaultRepositoryImpl
 import com.mijian.keepass.core.vault.VaultSnapshot
 import com.mijian.keepass.core.vault.matches
+import com.mijian.keepass.core.vault.sortedByOrder
+import com.mijian.keepass.core.webdav.SyncBaseline
+import com.mijian.keepass.core.webdav.SyncDirection
+import com.mijian.keepass.core.webdav.SyncOutcome
 import com.mijian.keepass.core.webdav.WebDavClient
 import com.mijian.keepass.core.webdav.WebDavConfig
+import com.mijian.keepass.core.webdav.WebDavSyncService
 import com.mijian.keepass.platform.desktop.ClipboardService
 import com.mijian.keepass.platform.desktop.DesktopPaths
 import com.mijian.keepass.platform.desktop.RecentFilesStore
+import com.mijian.keepass.platform.desktop.WebDavSyncStateStore
 import com.mijian.keepass.platform.desktop.pickKdbxFile
 import com.mijian.keepass.platform.desktop.pickKeyFile
 import com.mijian.keepass.vault.kdbx.KdbxVaultEngine
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import kotlin.math.roundToInt
 
 /**
  * Where the open database came from. Remote sources are uploaded back after
- * every save so the local working copy never silently diverges.
+ * every save with ETag/Last-Modified conflict protection.
  */
 private sealed interface VaultSource {
     val file: File
@@ -108,7 +124,8 @@ private sealed interface VaultSource {
 
     data class Remote(
         override val file: File,
-        val config: WebDavConfig
+        val config: WebDavConfig,
+        val baseline: SyncBaseline? = null
     ) : VaultSource
 }
 
@@ -142,6 +159,8 @@ fun main(args: Array<String>) = application {
         VaultRepositoryImpl(KdbxVaultEngine(DesktopPaths.cacheDir))
     }
     val webDavClient = remember { WebDavClient() }
+    val webDavSyncService = remember { WebDavSyncService(webDavClient) }
+    val syncStateStore = remember { WebDavSyncStateStore() }
     val clipboard = remember { ClipboardService() }
     val recents = remember { RecentFilesStore() }
     var screen by remember {
@@ -218,8 +237,8 @@ fun main(args: Array<String>) = application {
 
                     Screen.WebDav -> WebDavScreen(
                         onBack = { screen = Screen.Empty },
-                        onOpenFile = { file, config ->
-                            open(VaultSource.Remote(file, config))
+                        onOpenFile = { file, config, baseline ->
+                            open(VaultSource.Remote(file, config, baseline))
                         }
                     )
 
@@ -271,10 +290,14 @@ fun main(args: Array<String>) = application {
                         snapshot = current.snapshot,
                         source = current.source,
                         repository = repository,
-                        webDavClient = webDavClient,
+                        syncService = webDavSyncService,
+                        syncStateStore = syncStateStore,
                         clipboard = clipboard,
-                        onSnapshotChange = { updated ->
-                            screen = Screen.Unlocked(updated, current.source)
+                        onSnapshotChange = { updated, updatedSource ->
+                            screen = Screen.Unlocked(updated, updatedSource)
+                        },
+                        onRequireReunlock = { updatedSource ->
+                            screen = Screen.Unlock(updatedSource)
                         },
                         onLock = {
                             scope.launch {
@@ -585,9 +608,11 @@ private fun VaultScreen(
     snapshot: VaultSnapshot,
     source: VaultSource,
     repository: VaultRepositoryImpl,
-    webDavClient: WebDavClient,
+    syncService: WebDavSyncService,
+    syncStateStore: WebDavSyncStateStore,
     clipboard: ClipboardService,
-    onSnapshotChange: (VaultSnapshot) -> Unit,
+    onSnapshotChange: (VaultSnapshot, VaultSource) -> Unit,
+    onRequireReunlock: (VaultSource) -> Unit,
     onLock: () -> Unit,
     onOpenOther: () -> Unit
 ) {
@@ -596,11 +621,16 @@ private fun VaultScreen(
     var editingEntryId by remember { mutableStateOf<String?>(null) }
     var creatingEntry by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
+    var sortOrder by remember { mutableStateOf(EntrySortOrder.TITLE_ASC) }
     var syncStatus by remember { mutableStateOf<String?>(null) }
+    var syncConflict by remember { mutableStateOf<SyncOutcome.Conflict?>(null) }
+    var syncBusy by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
 
-    val entries = remember(snapshot, selectedGroupId, searchQuery) {
-        snapshot.entriesInGroup(selectedGroupId).filter { it.matches(searchQuery) }
+    val entries = remember(snapshot, selectedGroupId, searchQuery, sortOrder) {
+        snapshot.entriesInGroup(selectedGroupId)
+            .filter { it.matches(searchQuery) }
+            .sortedByOrder(sortOrder)
     }
     val selected = entries.firstOrNull { it.id == selectedEntryId }
 
@@ -608,27 +638,75 @@ private fun VaultScreen(
         snapshot.entries.firstOrNull { it.id == id }
     }
 
-    // The mutation already wrote the local file; remote sources are pushed too,
-    // so the local working copy never silently diverges from the server.
-    suspend fun syncAfterChange() {
-        syncStatus = if (source is VaultSource.Remote) {
-            syncStatus = "正在上传…"
-            runCatching {
-                withContext(Dispatchers.IO) { webDavClient.upload(source.config, source.file) }
-            }.fold(
-                onSuccess = { "已同步到 WebDAV" },
-                onFailure = { "已保存到本地，上传失败：${it.message}" }
-            )
-        } else {
-            "已保存到本地"
+    suspend fun runRemoteSync(
+        targetSource: VaultSource,
+        latestSnapshot: VaultSnapshot,
+        direction: SyncDirection
+    ) {
+        if (targetSource !is VaultSource.Remote) {
+            syncStatus = "已保存到本地"
+            onSnapshotChange(latestSnapshot, targetSource)
+            return
+        }
+        syncBusy = true
+        syncConflict = null
+        syncStatus = when (direction) {
+            SyncDirection.DOWNLOAD -> "正在从 WebDAV 下载…"
+            SyncDirection.AUTO -> "正在同步 WebDAV…"
+            else -> "正在上传到 WebDAV…"
+        }
+        try {
+            val baseline = targetSource.baseline
+                ?: syncStateStore.load(targetSource.config.fullUrl)
+            val outcome = withContext(Dispatchers.IO) {
+                syncService.sync(
+                    config = targetSource.config,
+                    localFile = targetSource.file,
+                    direction = direction,
+                    baseline = baseline,
+                    conflictDirectory = targetSource.file.parentFile ?: DesktopPaths.cacheDir,
+                    beforeLocalReplace = {
+                        runBlocking { repository.lock() }
+                    }
+                )
+            }
+            when (outcome) {
+                is SyncOutcome.Uploaded -> {
+                    syncStateStore.save(targetSource.config.fullUrl, outcome.baseline)
+                    val updatedSource = targetSource.copy(baseline = outcome.baseline)
+                    syncStatus = "已同步到 WebDAV"
+                    onSnapshotChange(latestSnapshot, updatedSource)
+                }
+                is SyncOutcome.UpToDate -> {
+                    syncStateStore.save(targetSource.config.fullUrl, outcome.baseline)
+                    val updatedSource = targetSource.copy(baseline = outcome.baseline)
+                    syncStatus = outcome.message
+                    onSnapshotChange(latestSnapshot, updatedSource)
+                }
+                is SyncOutcome.Downloaded -> {
+                    syncStateStore.save(targetSource.config.fullUrl, outcome.baseline)
+                    val updatedSource = targetSource.copy(baseline = outcome.baseline)
+                    onRequireReunlock(updatedSource)
+                }
+                is SyncOutcome.Conflict -> {
+                    syncConflict = outcome
+                    syncStatus = outcome.message
+                    onSnapshotChange(latestSnapshot, targetSource)
+                }
+            }
+        } catch (t: Throwable) {
+            syncStatus = "已保存到本地，同步失败：${t.message}"
+            onSnapshotChange(latestSnapshot, targetSource)
+        } finally {
+            syncBusy = false
         }
     }
 
-    fun reloadSnapshot() {
+    fun reloadSnapshotAndSync() {
         scope.launch {
             val updated = withContext(Dispatchers.IO) { repository.snapshot() }
-            onSnapshotChange(updated)
-            syncAfterChange()
+            onSnapshotChange(updated, source)
+            runRemoteSync(source, updated, SyncDirection.UPLOAD)
         }
     }
 
@@ -642,7 +720,7 @@ private fun VaultScreen(
             onCancel = { creatingEntry = false },
             onSaved = {
                 creatingEntry = false
-                reloadSnapshot()
+                reloadSnapshotAndSync()
             }
         )
         return
@@ -658,7 +736,7 @@ private fun VaultScreen(
             onCancel = { editingEntryId = null },
             onSaved = {
                 editingEntryId = null
-                reloadSnapshot()
+                reloadSnapshotAndSync()
             }
         )
         return
@@ -673,7 +751,67 @@ private fun VaultScreen(
                 selectedGroupId = it
                 selectedEntryId = null
             },
+            onCreateGroup = { parentId, title ->
+                scope.launch {
+                    try {
+                        val created = withContext(Dispatchers.IO) {
+                            repository.createGroup(parentId, title)
+                        }
+                        selectedGroupId = created.id
+                        selectedEntryId = null
+                        val updated = withContext(Dispatchers.IO) { repository.snapshot() }
+                        onSnapshotChange(updated, source)
+                        runRemoteSync(source, updated, SyncDirection.UPLOAD)
+                    } catch (t: Throwable) {
+                        syncStatus = "新建分组失败：${t.message}"
+                    }
+                }
+            },
+            onRenameGroup = { group, newTitle ->
+                scope.launch {
+                    try {
+                        withContext(Dispatchers.IO) {
+                            repository.renameGroup(group.id, newTitle)
+                        }
+                        val updated = withContext(Dispatchers.IO) { repository.snapshot() }
+                        onSnapshotChange(updated, source)
+                        runRemoteSync(source, updated, SyncDirection.UPLOAD)
+                    } catch (t: Throwable) {
+                        syncStatus = "重命名失败：${t.message}"
+                    }
+                }
+            },
+            onDeleteGroup = { group ->
+                scope.launch {
+                    try {
+                        val removedIds = snapshot.groupIdsIncluding(group.id)
+                        withContext(Dispatchers.IO) {
+                            repository.deleteGroup(group.id)
+                        }
+                        if (selectedGroupId in removedIds) {
+                            selectedGroupId = null
+                            selectedEntryId = null
+                        }
+                        val updated = withContext(Dispatchers.IO) { repository.snapshot() }
+                        onSnapshotChange(updated, source)
+                        runRemoteSync(source, updated, SyncDirection.UPLOAD)
+                    } catch (t: Throwable) {
+                        syncStatus = "删除分组失败：${t.message}"
+                    }
+                }
+            },
             syncStatus = syncStatus,
+            syncConflict = syncConflict,
+            syncBusy = syncBusy,
+            onSyncNow = {
+                scope.launch { runRemoteSync(source, snapshot, SyncDirection.AUTO) }
+            },
+            onForceUpload = {
+                scope.launch { runRemoteSync(source, snapshot, SyncDirection.FORCE_UPLOAD) }
+            },
+            onDownloadRemote = {
+                scope.launch { runRemoteSync(source, snapshot, SyncDirection.DOWNLOAD) }
+            },
             onLock = onLock,
             onOpenOther = onOpenOther
         )
@@ -682,17 +820,19 @@ private fun VaultScreen(
             entries = entries,
             selectedId = selected?.id,
             query = searchQuery,
+            sortOrder = sortOrder,
             customIcons = snapshot.customIcons,
             onQueryChange = { searchQuery = it },
+            onSortOrderChange = { sortOrder = it },
             onSelect = { selectedEntryId = it },
             onCreate = { creatingEntry = true }
         )
         VDivider()
         DetailPane(
             entry = selected,
+            snapshot = snapshot,
             repository = repository,
             clipboard = clipboard,
-            customIcons = snapshot.customIcons,
             modifier = Modifier.weight(1f),
             onEdit = { entry -> editingEntryId = entry.id },
             onDelete = { entry ->
@@ -701,8 +841,8 @@ private fun VaultScreen(
                         withContext(Dispatchers.IO) { repository.deleteEntry(entry.id) }
                         selectedEntryId = null
                         val updated = withContext(Dispatchers.IO) { repository.snapshot() }
-                        onSnapshotChange(updated)
-                        syncAfterChange()
+                        onSnapshotChange(updated, source)
+                        runRemoteSync(source, updated, SyncDirection.UPLOAD)
                     } catch (t: Throwable) {
                         syncStatus = "删除失败：${t.message}"
                     }
@@ -723,12 +863,149 @@ private fun SidebarPane(
     source: VaultSource,
     selectedGroupId: String?,
     onSelectGroup: (String?) -> Unit,
+    onCreateGroup: (parentId: String?, title: String) -> Unit,
+    onRenameGroup: (GroupItem, String) -> Unit,
+    onDeleteGroup: (GroupItem) -> Unit,
     syncStatus: String?,
+    syncConflict: SyncOutcome.Conflict?,
+    syncBusy: Boolean,
+    onSyncNow: () -> Unit,
+    onForceUpload: () -> Unit,
+    onDownloadRemote: () -> Unit,
     onLock: () -> Unit,
     onOpenOther: () -> Unit
 ) {
+    var creatingGroup by remember { mutableStateOf(false) }
+    var newGroupName by remember { mutableStateOf("") }
+    var newGroupParentId by remember { mutableStateOf<String?>(null) }
+    var parentMenuOpen by remember { mutableStateOf(false) }
+
+    var renamingGroup by remember { mutableStateOf<GroupItem?>(null) }
+    var renameText by remember { mutableStateOf("") }
+    var deletingGroup by remember { mutableStateOf<GroupItem?>(null) }
+
+    if (creatingGroup) {
+        AlertDialog(
+            onDismissRequest = { creatingGroup = false },
+            title = { Text("新建分组", fontSize = 17.sp, fontWeight = FontWeight.SemiBold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedTextField(
+                        value = newGroupName,
+                        onValueChange = { newGroupName = it },
+                        label = { Text("分组名称", fontSize = 13.sp) },
+                        singleLine = true,
+                        shape = RoundedCornerShape(MijianDimens.Control),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("上级分组", fontSize = 12.sp, color = MijianColors.TextSecondary)
+                        Spacer(Modifier.weight(1f))
+                        Box {
+                            TextButton(onClick = { parentMenuOpen = true }) {
+                                Text(groupTitle(snapshot, newGroupParentId), fontSize = 12.sp)
+                            }
+                            DropdownMenu(
+                                expanded = parentMenuOpen,
+                                onDismissRequest = { parentMenuOpen = false }
+                            ) {
+                                DropdownMenuItem(
+                                    text = { Text("根分组", fontSize = 12.sp) },
+                                    onClick = {
+                                        newGroupParentId = null
+                                        parentMenuOpen = false
+                                    }
+                                )
+                                snapshot.nonRootGroups().forEach { group ->
+                                    DropdownMenuItem(
+                                        text = { Text(group.title.ifBlank { "(未命名分组)" }, fontSize = 12.sp) },
+                                        onClick = {
+                                            newGroupParentId = group.id
+                                            parentMenuOpen = false
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = newGroupName.isNotBlank(),
+                    onClick = {
+                        val title = newGroupName.trim()
+                        val parent = newGroupParentId
+                        creatingGroup = false
+                        newGroupName = ""
+                        onCreateGroup(parent, title)
+                    }
+                ) { Text("创建") }
+            },
+            dismissButton = {
+                TextButton(onClick = { creatingGroup = false }) { Text("取消") }
+            }
+        )
+    }
+
+    renamingGroup?.let { group ->
+        AlertDialog(
+            onDismissRequest = { renamingGroup = null },
+            title = { Text("重命名分组", fontSize = 17.sp, fontWeight = FontWeight.SemiBold) },
+            text = {
+                OutlinedTextField(
+                    value = renameText,
+                    onValueChange = { renameText = it },
+                    label = { Text("新名称", fontSize = 13.sp) },
+                    singleLine = true,
+                    shape = RoundedCornerShape(MijianDimens.Control),
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = renameText.isNotBlank(),
+                    onClick = {
+                        val next = renameText.trim()
+                        renamingGroup = null
+                        onRenameGroup(group, next)
+                    }
+                ) { Text("保存") }
+            },
+            dismissButton = {
+                TextButton(onClick = { renamingGroup = null }) { Text("取消") }
+            }
+        )
+    }
+
+    deletingGroup?.let { group ->
+        val count = snapshot.entriesInGroup(group.id).size
+        AlertDialog(
+            onDismissRequest = { deletingGroup = null },
+            title = { Text("删除分组", fontSize = 17.sp, fontWeight = FontWeight.SemiBold) },
+            text = {
+                Text(
+                    if (count > 0) {
+                        "确定删除「${group.title.ifBlank { "(未命名分组)" }}」？其下 $count 个条目与子分组也会一并删除，此操作不可撤销。"
+                    } else {
+                        "确定删除分组「${group.title.ifBlank { "(未命名分组)" }}」？此操作不可撤销。"
+                    }
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    deletingGroup = null
+                    onDeleteGroup(group)
+                }) { Text("删除", color = MijianColors.Danger) }
+            },
+            dismissButton = {
+                TextButton(onClick = { deletingGroup = null }) { Text("取消") }
+            }
+        )
+    }
+
     Column(
-        Modifier.width(228.dp).fillMaxHeight()
+        Modifier.width(240.dp).fillMaxHeight()
             .background(MijianColors.Sidebar)
             .padding(vertical = 16.dp)
     ) {
@@ -771,35 +1048,110 @@ private fun SidebarPane(
             )
         }
 
-        Spacer(Modifier.height(16.dp))
-        Text(
-            "分组",
-            fontSize = 10.sp,
-            color = MijianColors.TextSecondary,
-            modifier = Modifier.padding(horizontal = 18.dp)
-        )
-        Spacer(Modifier.height(6.dp))
+        Spacer(Modifier.height(14.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(start = 18.dp, end = 10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                "分组",
+                fontSize = 10.sp,
+                color = MijianColors.TextSecondary,
+                modifier = Modifier.weight(1f)
+            )
+            IconButton(
+                onClick = {
+                    newGroupName = ""
+                    newGroupParentId = selectedGroupId?.takeUnless { snapshot.isRootGroup(it) }
+                    creatingGroup = true
+                },
+                modifier = Modifier.size(24.dp)
+            ) {
+                Icon(
+                    MijianIcons.CreateNewFolder,
+                    contentDescription = "新建分组",
+                    tint = MijianColors.TextSecondary,
+                    modifier = Modifier.size(14.dp)
+                )
+            }
+        }
+        Spacer(Modifier.height(4.dp))
 
         LazyColumn(Modifier.fillMaxWidth().weight(1f)) {
             item {
                 GroupRow(
                     title = "全部条目",
                     count = snapshot.entries.size,
+                    depth = 0,
                     selected = selectedGroupId == null,
-                    onClick = { onSelectGroup(null) }
+                    editable = false,
+                    onClick = { onSelectGroup(null) },
+                    onRename = {},
+                    onDelete = {}
                 )
             }
-            items(snapshot.groups) { group ->
+            items(snapshot.groups, key = { it.id }) { group ->
+                val isRoot = snapshot.isRootGroup(group.id)
+                val depth = (snapshot.groupDepth(group.id) - if (snapshot.rootGroupId != null) 0 else 0)
+                    .coerceIn(0, 3)
                 GroupRow(
                     title = group.title.ifBlank { "(未命名分组)" },
                     count = snapshot.entriesInGroup(group.id).size,
+                    depth = depth,
                     selected = selectedGroupId == group.id,
-                    onClick = { onSelectGroup(group.id) }
+                    editable = !isRoot,
+                    onClick = { onSelectGroup(group.id) },
+                    onRename = {
+                        renamingGroup = group
+                        renameText = group.title
+                    },
+                    onDelete = { deletingGroup = group }
                 )
             }
         }
 
-        syncStatus?.let { status ->
+        syncConflict?.let { conflict ->
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 10.dp, vertical = 6.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(MijianColors.Danger.copy(alpha = 0.08f))
+                    .border(1.dp, MijianColors.Danger.copy(alpha = 0.28f), RoundedCornerShape(8.dp))
+                    .padding(8.dp)
+            ) {
+                Text(
+                    conflict.message,
+                    fontSize = 10.sp,
+                    color = MijianColors.Danger,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Spacer(Modifier.height(6.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        "覆盖云端",
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = MijianColors.Danger,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .clickable(enabled = !syncBusy, onClick = onForceUpload)
+                            .padding(horizontal = 6.dp, vertical = 3.dp)
+                    )
+                    Text(
+                        "使用云端",
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = MijianColors.Accent,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .clickable(enabled = !syncBusy, onClick = onDownloadRemote)
+                            .padding(horizontal = 6.dp, vertical = 3.dp)
+                    )
+                }
+            }
+        } ?: syncStatus?.let { status ->
             Text(
                 status,
                 fontSize = 10.sp,
@@ -811,6 +1163,13 @@ private fun SidebarPane(
         }
 
         HorizontalDivider(color = MijianColors.Divider, modifier = Modifier.padding(horizontal = 12.dp))
+        if (source is VaultSource.Remote) {
+            SidebarAction(
+                label = if (syncBusy) "正在同步…" else "立即同步 WebDAV",
+                icon = MijianIcons.Sync,
+                onClick = { if (!syncBusy) onSyncNow() }
+            )
+        }
         SidebarAction("打开其他数据库", MijianIcons.Folder, onOpenOther)
         SidebarAction("锁定密码库", MijianIcons.LockOpen, onLock)
         Spacer(Modifier.height(4.dp))
@@ -838,8 +1197,12 @@ private fun SidebarAction(label: String, icon: ImageVector, onClick: () -> Unit)
 private fun GroupRow(
     title: String,
     count: Int,
+    depth: Int,
     selected: Boolean,
-    onClick: () -> Unit
+    editable: Boolean,
+    onClick: () -> Unit,
+    onRename: () -> Unit,
+    onDelete: () -> Unit
 ) {
     Row(
         modifier = Modifier
@@ -848,7 +1211,7 @@ private fun GroupRow(
             .clip(RoundedCornerShape(8.dp))
             .background(if (selected) MijianColors.AccentSoft else Color.Transparent)
             .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 8.dp),
+            .padding(start = (10 + depth * 12).dp, end = 8.dp, top = 7.dp, bottom = 7.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Icon(
@@ -857,7 +1220,7 @@ private fun GroupRow(
             tint = if (selected) MijianColors.Accent else MijianColors.TextSecondary,
             modifier = Modifier.size(15.dp)
         )
-        Spacer(Modifier.width(9.dp))
+        Spacer(Modifier.width(8.dp))
         Text(
             title,
             fontSize = 13.sp,
@@ -867,11 +1230,30 @@ private fun GroupRow(
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f)
         )
-        Text(
-            count.toString(),
-            fontSize = 11.sp,
-            color = MijianColors.TextSecondary
-        )
+        if (selected && editable) {
+            IconButton(onClick = onRename, modifier = Modifier.size(22.dp)) {
+                Icon(
+                    MijianIcons.Edit,
+                    contentDescription = "重命名分组",
+                    tint = MijianColors.Accent,
+                    modifier = Modifier.size(13.dp)
+                )
+            }
+            IconButton(onClick = onDelete, modifier = Modifier.size(22.dp)) {
+                Icon(
+                    MijianIcons.Delete,
+                    contentDescription = "删除分组",
+                    tint = MijianColors.Danger,
+                    modifier = Modifier.size(13.dp)
+                )
+            }
+        } else {
+            Text(
+                count.toString(),
+                fontSize = 11.sp,
+                color = MijianColors.TextSecondary
+            )
+        }
     }
 }
 
@@ -880,16 +1262,20 @@ private fun EntryListPane(
     entries: List<EntryItem>,
     selectedId: String?,
     query: String,
+    sortOrder: EntrySortOrder,
     customIcons: Map<String, ByteArray>,
     onQueryChange: (String) -> Unit,
+    onSortOrderChange: (EntrySortOrder) -> Unit,
     onSelect: (String) -> Unit,
     onCreate: () -> Unit
 ) {
+    var sortMenuOpen by remember { mutableStateOf(false) }
+
     Column(
-        Modifier.width(308.dp).fillMaxHeight().background(MijianColors.Surface)
+        Modifier.width(312.dp).fillMaxHeight().background(MijianColors.Surface)
     ) {
         Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 12.dp),
+            modifier = Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             OutlinedTextField(
@@ -918,6 +1304,57 @@ private fun EntryListPane(
             }
         }
 
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                "${entries.size} 项",
+                fontSize = 11.sp,
+                color = MijianColors.TextSecondary
+            )
+            Spacer(Modifier.weight(1f))
+            Box {
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .clickable { sortMenuOpen = true }
+                        .padding(horizontal = 6.dp, vertical = 3.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        MijianIcons.Sort,
+                        contentDescription = "排序方式",
+                        tint = MijianColors.TextSecondary,
+                        modifier = Modifier.size(13.dp)
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Text(sortOrder.label, fontSize = 11.sp, color = MijianColors.TextSecondary)
+                }
+                DropdownMenu(
+                    expanded = sortMenuOpen,
+                    onDismissRequest = { sortMenuOpen = false }
+                ) {
+                    EntrySortOrder.entries.forEach { order ->
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    order.label,
+                                    fontSize = 12.5.sp,
+                                    color = if (order == sortOrder) MijianColors.Accent else MijianColors.TextPrimary,
+                                    fontWeight = if (order == sortOrder) FontWeight.Medium else FontWeight.Normal
+                                )
+                            },
+                            onClick = {
+                                onSortOrderChange(order)
+                                sortMenuOpen = false
+                            }
+                        )
+                    }
+                }
+            }
+        }
+
         HorizontalDivider(color = MijianColors.Divider)
 
         if (entries.isEmpty()) {
@@ -941,7 +1378,7 @@ private fun EntryListPane(
         }
 
         LazyColumn(Modifier.fillMaxSize().padding(horizontal = 6.dp, vertical = 6.dp)) {
-            items(entries) { entry ->
+            items(entries, key = { it.id }) { entry ->
                 EntryRow(
                     entry = entry,
                     selected = entry.id == selectedId,
@@ -1080,9 +1517,9 @@ private fun entryIconVector(standardIconId: Int): ImageVector? = when (standardI
 @Composable
 private fun DetailPane(
     entry: EntryItem?,
+    snapshot: VaultSnapshot,
     repository: VaultRepositoryImpl,
     clipboard: ClipboardService,
-    customIcons: Map<String, ByteArray>,
     modifier: Modifier,
     onEdit: (EntryItem) -> Unit,
     onDelete: (EntryItem) -> Unit
@@ -1103,9 +1540,13 @@ private fun DetailPane(
         return
     }
 
-    var password by remember(entry.id) { mutableStateOf<String?>(null) }
+    var password by remember(entry.id, entry.lastModificationTimeMillis) { mutableStateOf<String?>(null) }
     var confirmDelete by remember(entry.id) { mutableStateOf(false) }
     var copiedHint by remember(entry.id) { mutableStateOf<String?>(null) }
+    var totp by remember(entry.id) { mutableStateOf<TotpCode?>(null) }
+    var extraFields by remember(entry.id, entry.lastModificationTimeMillis) {
+        mutableStateOf<List<FieldDraft>>(emptyList())
+    }
     val scope = rememberCoroutineScope()
 
     LaunchedEffect(copiedHint) {
@@ -1113,6 +1554,25 @@ private fun DetailPane(
             delay(1500)
             copiedHint = null
         }
+    }
+
+    LaunchedEffect(entry.id, entry.hasTotp) {
+        if (!entry.hasTotp) {
+            totp = null
+            return@LaunchedEffect
+        }
+        while (true) {
+            totp = withContext(Dispatchers.IO) {
+                runCatching { repository.readTotp(entry.id) }.getOrNull()
+            }
+            delay(1_000)
+        }
+    }
+
+    LaunchedEffect(entry.id, entry.lastModificationTimeMillis) {
+        extraFields = withContext(Dispatchers.IO) {
+            runCatching { repository.readExtraFields(entry.id) }.getOrDefault(emptyList())
+        }.filter { it.name.isNotBlank() || it.value.isNotBlank() }
     }
 
     if (confirmDelete) {
@@ -1143,7 +1603,7 @@ private fun DetailPane(
                 entry = entry,
                 background = MijianColors.Surface,
                 size = 44,
-                customIcons = customIcons
+                customIcons = snapshot.customIcons
             )
             Spacer(Modifier.width(14.dp))
             Column(Modifier.weight(1f)) {
@@ -1283,6 +1743,86 @@ private fun DetailPane(
             }
         }
 
+        totp?.let { code ->
+            val progress = (code.secondsRemaining.toFloat() / code.periodSeconds.coerceAtLeast(1))
+                .coerceIn(0f, 1f)
+            Spacer(Modifier.height(14.dp))
+            Card(
+                shape = RoundedCornerShape(MijianDimens.Card),
+                colors = CardDefaults.cardColors(containerColor = MijianColors.Surface),
+                border = androidx.compose.foundation.BorderStroke(1.dp, MijianColors.Divider),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(Modifier.padding(14.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            MijianIcons.Schedule,
+                            contentDescription = null,
+                            tint = MijianColors.Accent,
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text("一次性验证码 (TOTP)", fontSize = 11.sp, color = MijianColors.TextSecondary)
+                        Spacer(Modifier.weight(1f))
+                        Text(
+                            "${code.secondsRemaining}s",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = if (code.secondsRemaining <= 5) MijianColors.Danger else MijianColors.Accent
+                        )
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                code.formattedToken,
+                                fontSize = 22.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                fontFamily = FontFamily.Monospace,
+                                letterSpacing = 1.5.sp,
+                                color = MijianColors.TextPrimary
+                            )
+                            val subtitle = listOf(code.issuer, code.accountName)
+                                .filter { it.isNotBlank() }
+                                .joinToString(" · ")
+                            if (subtitle.isNotBlank()) {
+                                Spacer(Modifier.height(2.dp))
+                                Text(subtitle, fontSize = 11.sp, color = MijianColors.TextSecondary)
+                            }
+                        }
+                        IconButton(
+                            onClick = {
+                                clipboard.copySensitive(code.token)
+                                copiedHint = "已复制验证码，30 秒后自动清除"
+                            },
+                            modifier = Modifier.size(34.dp)
+                        ) {
+                            Icon(
+                                MijianIcons.ContentCopy,
+                                contentDescription = "复制验证码",
+                                tint = MijianColors.Accent,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Box(
+                        Modifier.fillMaxWidth().height(3.dp)
+                            .clip(RoundedCornerShape(2.dp))
+                            .background(MijianColors.Divider)
+                    ) {
+                        Box(
+                            Modifier.fillMaxWidth(progress).height(3.dp)
+                                .clip(RoundedCornerShape(2.dp))
+                                .background(
+                                    if (code.secondsRemaining <= 5) MijianColors.Danger else MijianColors.Accent
+                                )
+                        )
+                    }
+                }
+            }
+        }
+
         copiedHint?.let {
             Spacer(Modifier.height(8.dp))
             Text(it, fontSize = 11.sp, color = MijianColors.Accent)
@@ -1313,6 +1853,51 @@ private fun DetailPane(
             }
         }
 
+        if (extraFields.isNotEmpty()) {
+            Spacer(Modifier.height(14.dp))
+            Card(
+                shape = RoundedCornerShape(MijianDimens.Card),
+                colors = CardDefaults.cardColors(containerColor = MijianColors.Surface),
+                border = androidx.compose.foundation.BorderStroke(1.dp, MijianColors.Divider),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(Modifier.padding(vertical = 4.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            MijianIcons.Tag,
+                            contentDescription = null,
+                            tint = MijianColors.TextSecondary,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text("自定义字段", fontSize = 11.sp, color = MijianColors.TextSecondary)
+                    }
+                    extraFields.forEachIndexed { index, field ->
+                        if (index > 0) {
+                            HorizontalDivider(
+                                color = MijianColors.Divider,
+                                modifier = Modifier.padding(horizontal = 14.dp)
+                            )
+                        }
+                        DesktopExtraFieldRow(
+                            field = field,
+                            onCopy = {
+                                clipboard.copySensitive(field.value)
+                                copiedHint = if (field.protected) {
+                                    "已复制「${field.name}」，30 秒后自动清除"
+                                } else {
+                                    "已复制「${field.name}」"
+                                }
+                            }
+                        )
+                    }
+                }
+            }
+        }
+
         if (entry.tags.isNotEmpty()) {
             Spacer(Modifier.height(14.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -1328,7 +1913,60 @@ private fun DetailPane(
                 }
             }
         }
+
+        Spacer(Modifier.height(14.dp))
+        Text(
+            buildString {
+                append("分组：${groupTitle(snapshot, entry.groupId)}")
+                if (entry.lastModificationTimeMillis > 0L) {
+                    append("  ·  最后修改：${formatTimestamp(entry.lastModificationTimeMillis)}")
+                }
+            },
+            fontSize = 11.sp,
+            color = MijianColors.TextSecondary
+        )
         Spacer(Modifier.height(20.dp))
+    }
+}
+
+@Composable
+private fun DesktopExtraFieldRow(
+    field: FieldDraft,
+    onCopy: () -> Unit
+) {
+    var revealed by remember(field) { mutableStateOf(!field.protected) }
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(field.name.ifBlank { "(未命名)" }, fontSize = 11.sp, color = MijianColors.TextSecondary)
+            Spacer(Modifier.height(2.dp))
+            Text(
+                if (revealed) field.value.ifEmpty { "—" } else "•".repeat(field.value.length.coerceIn(6, 14)),
+                fontSize = 13.sp,
+                fontFamily = if (field.protected) FontFamily.Monospace else FontFamily.Default,
+                color = MijianColors.TextPrimary
+            )
+        }
+        if (field.protected) {
+            IconButton(onClick = { revealed = !revealed }, modifier = Modifier.size(32.dp)) {
+                Icon(
+                    if (revealed) MijianIcons.VisibilityOff else MijianIcons.Visibility,
+                    contentDescription = if (revealed) "隐藏字段" else "显示字段",
+                    tint = MijianColors.TextSecondary,
+                    modifier = Modifier.size(16.dp)
+                )
+            }
+        }
+        IconButton(onClick = onCopy, modifier = Modifier.size(32.dp)) {
+            Icon(
+                MijianIcons.ContentCopy,
+                contentDescription = "复制字段",
+                tint = MijianColors.TextSecondary,
+                modifier = Modifier.size(15.dp)
+            )
+        }
     }
 }
 
@@ -1390,6 +2028,13 @@ private fun DetailRow(
 // Create / edit form
 // ---------------------------------------------------------------------------
 
+private data class DesktopFieldDraft(
+    val id: Long,
+    val name: String,
+    val value: String,
+    val protected: Boolean
+)
+
 @Composable
 private fun EntryFormScreen(
     entry: EntryItem?,
@@ -1404,9 +2049,11 @@ private fun EntryFormScreen(
     var title by remember(entry?.id) { mutableStateOf(entry?.title.orEmpty()) }
     var username by remember(entry?.id) { mutableStateOf(entry?.username.orEmpty()) }
     var password by remember(entry?.id) { mutableStateOf("") }
+    var showPassword by remember(entry?.id) { mutableStateOf(false) }
     var url by remember(entry?.id) { mutableStateOf(entry?.url.orEmpty()) }
     var notes by remember(entry?.id) { mutableStateOf(entry?.notes.orEmpty()) }
     var groupId by remember(entry?.id) { mutableStateOf(defaultGroupId) }
+    var extraFields by remember(entry?.id) { mutableStateOf<List<DesktopFieldDraft>>(emptyList()) }
     var loadingPassword by remember(entry?.id) { mutableStateOf(!isNew) }
     var saving by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -1426,6 +2073,15 @@ private fun EntryFormScreen(
             it.fill('\u0000')
             text
         }.orEmpty()
+        val fields = withContext(Dispatchers.IO) { repository.readExtraFields(active.id) }
+        extraFields = fields.mapIndexed { index, field ->
+            DesktopFieldDraft(
+                id = index.toLong(),
+                name = field.name,
+                value = field.value,
+                protected = field.protected
+            )
+        }
         loadingPassword = false
     }
 
@@ -1434,6 +2090,7 @@ private fun EntryFormScreen(
             onDismiss = { showGenerator = false },
             onUse = { generated ->
                 password = generated
+                showPassword = true
                 showGenerator = false
             }
         )
@@ -1513,7 +2170,21 @@ private fun EntryFormScreen(
                                 },
                                 singleLine = true,
                                 enabled = !saving && !loadingPassword,
-                                visualTransformation = PasswordVisualTransformation(),
+                                visualTransformation = if (showPassword) VisualTransformation.None
+                                else PasswordVisualTransformation(),
+                                trailingIcon = {
+                                    IconButton(
+                                        onClick = { showPassword = !showPassword },
+                                        enabled = !saving && !loadingPassword
+                                    ) {
+                                        Icon(
+                                            if (showPassword) MijianIcons.VisibilityOff else MijianIcons.Visibility,
+                                            contentDescription = "显示密码",
+                                            tint = MijianColors.TextSecondary,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
+                                },
                                 shape = RoundedCornerShape(MijianDimens.Control),
                                 modifier = Modifier.weight(1f)
                             )
@@ -1542,6 +2213,113 @@ private fun EntryFormScreen(
                             shape = RoundedCornerShape(MijianDimens.Control),
                             modifier = Modifier.fillMaxWidth()
                         )
+                    }
+                }
+
+                Card(
+                    shape = RoundedCornerShape(MijianDimens.Card),
+                    colors = CardDefaults.cardColors(containerColor = MijianColors.Surface),
+                    border = androidx.compose.foundation.BorderStroke(1.dp, MijianColors.Divider),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                MijianIcons.Tag,
+                                contentDescription = null,
+                                tint = MijianColors.TextSecondary,
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text("自定义字段", fontSize = 13.sp, color = MijianColors.TextPrimary)
+                            Spacer(Modifier.weight(1f))
+                            TextButton(
+                                onClick = {
+                                    extraFields = extraFields + DesktopFieldDraft(
+                                        id = System.nanoTime(),
+                                        name = "",
+                                        value = "",
+                                        protected = false
+                                    )
+                                },
+                                enabled = !saving && !loadingPassword
+                            ) {
+                                Text("+ 添加字段", fontSize = 12.sp)
+                            }
+                        }
+                        if (extraFields.isEmpty()) {
+                            Text(
+                                "可添加 PIN、API Key 等自定义字段；已有 TOTP 与附件会自动保留。",
+                                fontSize = 11.sp,
+                                color = MijianColors.TextSecondary
+                            )
+                        } else {
+                            extraFields.forEach { field ->
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    OutlinedTextField(
+                                        value = field.name,
+                                        onValueChange = { next ->
+                                            extraFields = extraFields.map {
+                                                if (it.id == field.id) it.copy(name = next) else it
+                                            }
+                                        },
+                                        label = { Text("字段名", fontSize = 12.sp) },
+                                        singleLine = true,
+                                        enabled = !saving,
+                                        shape = RoundedCornerShape(MijianDimens.Control),
+                                        modifier = Modifier.weight(0.4f)
+                                    )
+                                    OutlinedTextField(
+                                        value = field.value,
+                                        onValueChange = { next ->
+                                            extraFields = extraFields.map {
+                                                if (it.id == field.id) it.copy(value = next) else it
+                                            }
+                                        },
+                                        label = { Text("值", fontSize = 12.sp) },
+                                        singleLine = true,
+                                        enabled = !saving,
+                                        visualTransformation = if (field.protected) PasswordVisualTransformation()
+                                        else VisualTransformation.None,
+                                        shape = RoundedCornerShape(MijianDimens.Control),
+                                        modifier = Modifier.weight(0.6f)
+                                    )
+                                    IconButton(
+                                        onClick = {
+                                            extraFields = extraFields.map {
+                                                if (it.id == field.id) it.copy(protected = !it.protected) else it
+                                            }
+                                        },
+                                        enabled = !saving,
+                                        modifier = Modifier.size(32.dp)
+                                    ) {
+                                        Icon(
+                                            if (field.protected) MijianIcons.Lock else MijianIcons.LockOpen,
+                                            contentDescription = if (field.protected) "取消保护" else "保护字段",
+                                            tint = if (field.protected) MijianColors.Accent else MijianColors.TextSecondary,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = {
+                                            extraFields = extraFields.filterNot { it.id == field.id }
+                                        },
+                                        enabled = !saving,
+                                        modifier = Modifier.size(32.dp)
+                                    ) {
+                                        Icon(
+                                            MijianIcons.Delete,
+                                            contentDescription = "删除字段",
+                                            tint = MijianColors.Danger,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
 
@@ -1601,14 +2379,6 @@ private fun EntryFormScreen(
                         }
                     }
                 }
-
-                if (!isNew) {
-                    Text(
-                        "自定义字段保持原样，不会因本次编辑丢失。",
-                        fontSize = 11.sp,
-                        color = MijianColors.TextSecondary
-                    )
-                }
             }
 
             error?.let {
@@ -1627,6 +2397,13 @@ private fun EntryFormScreen(
                 Button(
                     onClick = {
                         if (loadingPassword) return@Button
+                        val fieldDrafts = extraFields
+                            .filterNot { it.name.isBlank() && it.value.isBlank() }
+                            .map { FieldDraft(it.name.trim(), it.value, it.protected) }
+                        CustomFieldValidator.validate(fieldDrafts)?.let { validationError ->
+                            error = validationError
+                            return@Button
+                        }
                         scope.launch {
                             saving = true
                             error = null
@@ -1640,8 +2417,7 @@ private fun EntryFormScreen(
                                     url = url,
                                     notes = notes,
                                     standardIconId = null,
-                                    // null keeps the existing custom fields untouched.
-                                    extraFields = null
+                                    extraFields = fieldDrafts
                                 )
                                 withContext(Dispatchers.IO) {
                                     if (entry == null) {
@@ -1758,16 +2534,20 @@ private fun PasswordGeneratorDialog(
                 HorizontalDivider(color = MijianColors.Divider)
 
                 GeneratorOptionRow("大写字母", "A-Z", options.useUpper) {
-                    options = options.copy(useUpper = it)
+                    val next = options.copy(useUpper = it)
+                    if (next.useUpper || next.useLower || next.useDigits || next.useSymbols) options = next
                 }
                 GeneratorOptionRow("小写字母", "a-z", options.useLower) {
-                    options = options.copy(useLower = it)
+                    val next = options.copy(useLower = it)
+                    if (next.useUpper || next.useLower || next.useDigits || next.useSymbols) options = next
                 }
                 GeneratorOptionRow("数字", "0-9", options.useDigits) {
-                    options = options.copy(useDigits = it)
+                    val next = options.copy(useDigits = it)
+                    if (next.useUpper || next.useLower || next.useDigits || next.useSymbols) options = next
                 }
                 GeneratorOptionRow("特殊符号", "!@#\$%^&*", options.useSymbols) {
-                    options = options.copy(useSymbols = it)
+                    val next = options.copy(useSymbols = it)
+                    if (next.useUpper || next.useLower || next.useDigits || next.useSymbols) options = next
                 }
                 GeneratorOptionRow("排除易混淆字符", "I l 1 O 0 o", options.avoidAmbiguous) {
                     options = options.copy(avoidAmbiguous = it)
@@ -1811,3 +2591,6 @@ private fun groupTitle(snapshot: VaultSnapshot, groupId: String?): String =
     } else {
         snapshot.groupById(groupId)?.title?.ifBlank { "(未命名分组)" } ?: "根分组"
     }
+
+private fun formatTimestamp(millis: Long): String =
+    SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault()).format(Date(millis))

@@ -1,9 +1,9 @@
 import org.jetbrains.compose.desktop.application.dsl.TargetFormat
 
 plugins {
-    kotlin("jvm")
-    id("org.jetbrains.compose")
-    id("org.jetbrains.kotlin.plugin.compose")
+    alias(libs.plugins.kotlin.jvm)
+    alias(libs.plugins.jetbrains.compose)
+    alias(libs.plugins.kotlin.compose)
 }
 
 java {
@@ -21,9 +21,10 @@ dependencies {
     implementation(project(":core"))
     implementation(project(":vault-kdbx"))
     implementation(project(":platform-desktop"))
+    runtimeOnly(project(":crypto-bc"))
     implementation(compose.desktop.currentOs)
     implementation(compose.material3)
-    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-swing:1.9.0")
+    implementation(libs.kotlinx.coroutines.swing)
 }
 
 compose.desktop {
