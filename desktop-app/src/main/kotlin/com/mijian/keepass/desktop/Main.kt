@@ -169,6 +169,10 @@ fun main(args: Array<String>) = application {
                 ?.let(::File)
                 ?.takeIf { it.isFile }
                 ?.let { Screen.Unlock(VaultSource.Local(it)) }
+                // No explicit argument: reopen the database chosen last time
+                // (a missing file falls through to the start page).
+                ?: recents.lastOpened()
+                    ?.let { Screen.Unlock(VaultSource.Local(it)) }
                 ?: Screen.Empty
         )
     }
@@ -200,6 +204,10 @@ fun main(args: Array<String>) = application {
 
     fun open(source: VaultSource) {
         error = null
+        // Selecting a local database makes it the default for the next start.
+        if (source is VaultSource.Local) {
+            recents.remember(source.file)
+        }
         screen = Screen.Unlock(source)
     }
 
