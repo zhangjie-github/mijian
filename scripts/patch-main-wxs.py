@@ -6,7 +6,7 @@ install directory chosen last time.
 What is added (inside <Product>):
 
   * MJ_PREV_INSTALL_DIR  - RegistrySearch of
-    HKCU\\Software\\Mijian\\MijianKeepass\\InstallDir (raw)
+    HKLM\\Software\\Mijian\\MijianKeepassSettings\\InstallDir (raw)
   * SetProperty INSTALLDIR = [MJ_PREV_INSTALL_DIR] before CostFinalize
     (both UI and execute sequences), enabled only when the search hit
   * Component MjInstallDirMarker under DIRECTORY INSTALLDIR that writes
@@ -22,7 +22,7 @@ import sys
 
 MARKER = "MjInstallDirMarker"
 GUID = "{8E0F2C1A-3B4D-4E5F-9A6B-7C8D9E0F1A2B}"
-REG_KEY = r"Software\Mijian\MijianKeepass"
+REG_KEY = r"Software\Mijian\MijianKeepassSettings"
 
 FEATURE_ANCHOR = '<ComponentGroupRef Id="Shortcuts"/>'
 PRODUCT_END_ANCHOR = "  </Product>"
@@ -30,12 +30,12 @@ PRODUCT_END_ANCHOR = "  </Product>"
 BLOCK = """\
     <!-- Mijian: remember the install directory across upgrades -->
     <Property Id="MJ_PREV_INSTALL_DIR">
-      <RegistrySearch Id="MjPrevInstallDirSearch" Root="HKCU" Key="{key}" Name="InstallDir" Type="raw" />
+      <RegistrySearch Id="MjPrevInstallDirSearch" Root="HKLM" Key="{key}" Name="InstallDir" Type="raw" />
     </Property>
     <SetProperty Id="INSTALLDIR" Value="[MJ_PREV_INSTALL_DIR]" Before="CostFinalize" Sequence="both">MJ_PREV_INSTALL_DIR</SetProperty>
     <DirectoryRef Id="INSTALLDIR">
       <Component Id="MjInstallDirMarker" Guid="{guid}" Permanent="yes">
-        <RegistryValue Root="HKCU" Key="{key}" Name="InstallDir" Type="string" Value="[INSTALLDIR]" KeyPath="yes" />
+        <RegistryValue Root="HKLM" Key="{key}" Name="InstallDir" Type="string" Value="[INSTALLDIR]" KeyPath="yes" />
       </Component>
     </DirectoryRef>
 """.format(key=REG_KEY, guid=GUID)
