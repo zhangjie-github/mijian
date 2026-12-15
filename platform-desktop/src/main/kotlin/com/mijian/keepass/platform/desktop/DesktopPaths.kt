@@ -25,6 +25,17 @@ object DesktopPaths {
     val cacheDir: File
         get() = appDir.resolve("cache").toFile().apply { mkdirs() }
 
+    /**
+     * Downloaded databases (WebDAV working copies).
+     *
+     * Kept outside [cacheDir] on purpose: locking a vault or a failed unlock
+     * clears the engine cache recursively (see `Database.clearAndClose`), and
+     * a WebDAV copy has to survive that so the unlock page can reopen it
+     * without making the user browse the server again.
+     */
+    val webDavDir: File
+        get() = appDir.resolve("webdav").toFile().apply { mkdirs() }
+
     val recentFile: Path
         get() = appDir.resolve("recent.txt")
 

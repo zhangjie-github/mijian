@@ -106,9 +106,9 @@ fun WebDavScreen(
             error = null
             try {
                 val config = WebDavConfig(server.trim(), entry.path, username.trim(), password)
-                val cacheDir = DesktopPaths.cacheDir.resolve("webdav").apply { mkdirs() }
-                val target = File(cacheDir, entry.name)
-                val temp = File(cacheDir, ".dl_${System.currentTimeMillis()}_${entry.name}.tmp")
+                val workDir = DesktopPaths.webDavDir
+                val target = File(workDir, entry.name)
+                val temp = File(workDir, ".dl_${System.currentTimeMillis()}_${entry.name}.tmp")
                 val baseline = withContext(Dispatchers.IO) {
                     try {
                         val remoteInfo = client.downloadWithMetadata(config, temp)
