@@ -98,9 +98,11 @@ import com.mijian.keepass.core.webdav.WebDavSyncService
 import com.mijian.keepass.platform.desktop.ClipboardService
 import com.mijian.keepass.platform.desktop.DesktopPaths
 import com.mijian.keepass.platform.desktop.RecentFilesStore
+import com.mijian.keepass.platform.desktop.WebDavSettingsStore
 import com.mijian.keepass.platform.desktop.WebDavSyncStateStore
 import com.mijian.keepass.platform.desktop.pickKdbxFile
 import com.mijian.keepass.platform.desktop.pickKeyFile
+import com.mijian.keepass.platform.desktop.restoreRemote
 import com.mijian.keepass.vault.kdbx.KdbxVaultEngine
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -154,6 +156,23 @@ private class ActivityTracker {
 private const val IDLE_LOCK_MILLIS = 5 * 60 * 1000L
 private const val IDLE_CHECK_MILLIS = 10_000L
 
+/**
+ * Reopens whatever was selected last time.
+ *
+ * A WebDAV working copy wins when it is the most recent choice, provided its
+ * connection settings are still usable — the password only comes from the
+ * DPAPI-protected settings store, never from the recent marker. Anything
+ * missing or undecryptable falls back to the last local database.
+ */
+private fun restoreLastDatabase(recents: RecentFilesStore): Screen? {
+    restoreRemote(recents, WebDavSettingsStore(), WebDavSyncStateStore())?.let { restorable ->
+        return Screen.Unlock(
+            VaultSource.Remote(restorable.file, restorable.config, restorable.baseline)
+        )
+    }
+    return recents.lastOpened()?.let { Screen.Unlock(VaultSource.Local(it)) }
+}
+
 fun main(args: Array<String>) = application {
     val repository = remember {
         VaultRepositoryImpl(KdbxVaultEngine(DesktopPaths.cacheDir))
@@ -169,10 +188,9 @@ fun main(args: Array<String>) = application {
                 ?.let(::File)
                 ?.takeIf { it.isFile }
                 ?.let { Screen.Unlock(VaultSource.Local(it)) }
-                // No explicit argument: reopen the database chosen last time
-                // (a missing file falls through to the start page).
-                ?: recents.lastOpened()
-                    ?.let { Screen.Unlock(VaultSource.Local(it)) }
+                // No explicit argument: reopen the database chosen last time,
+                // local or WebDAV (a missing copy falls through to the start page).
+                ?: restoreLastDatabase(recents)
                 ?: Screen.Empty
         )
     }
@@ -204,9 +222,15 @@ fun main(args: Array<String>) = application {
 
     fun open(source: VaultSource) {
         error = null
-        // Selecting a local database makes it the default for the next start.
-        if (source is VaultSource.Local) {
-            recents.remember(source.file)
+        when (source) {
+            // Either kind of database becomes the default for the next start.
+            is VaultSource.Local -> recents.remember(source.file)
+            is VaultSource.Remote -> recents.rememberRemote(
+                file = source.file,
+                serverUrl = source.config.serverUrl,
+                remotePath = source.config.remotePath,
+                username = source.config.username
+            )
         }
         screen = Screen.Unlock(source)
     }
