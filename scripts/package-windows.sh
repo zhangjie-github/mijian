@@ -13,7 +13,15 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
 APP="desktop-app/build/compose/binaries/main/app/MijianKeepass"
-VERSION="1.0.0"
+# Read the version from the Gradle config so the two cannot drift apart.
+# MSI major upgrades only replace an installed copy when this number grows;
+# rebuilding the same version yields "another version of this product is
+# already installed" (1638) because jpackage picks a new ProductCode each time.
+VERSION="$(sed -n 's/.*packageVersion = "\([^"]*\)".*/\1/p' desktop-app/build.gradle.kts | head -1)"
+if [ -z "$VERSION" ]; then
+  echo "error: packageVersion not found in desktop-app/build.gradle.kts"
+  exit 1
+fi
 UPGRADE_UUID="6f1f4c62-5c2b-4f9a-9f4e-2b0d6c0e7a11"
 WIX_DIR="$ROOT/build/wix311"
 TMP_INPUT="$ROOT/.tmp-msi-input"
