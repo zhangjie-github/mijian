@@ -469,6 +469,7 @@ private fun UnlockScreen(
     onBack: () -> Unit
 ) {
     var password by remember { mutableStateOf("") }
+    var passwordVisible by remember { mutableStateOf(false) }
     var keyFileName by remember { mutableStateOf<String?>(null) }
     var keyFileBytes by remember { mutableStateOf<ByteArray?>(null) }
     val focusRequester = remember { FocusRequester() }
@@ -536,7 +537,22 @@ private fun UnlockScreen(
                         label = { Text("主密码", fontSize = 13.sp) },
                         singleLine = true,
                         enabled = !busy,
-                        visualTransformation = PasswordVisualTransformation(),
+                        visualTransformation = if (passwordVisible) VisualTransformation.None
+                        else PasswordVisualTransformation(),
+                        trailingIcon = {
+                            IconButton(
+                                onClick = { passwordVisible = !passwordVisible },
+                                enabled = !busy,
+                                modifier = Modifier.size(30.dp)
+                            ) {
+                                Icon(
+                                    if (passwordVisible) MijianIcons.VisibilityOff else MijianIcons.Visibility,
+                                    contentDescription = if (passwordVisible) "隐藏密码" else "显示密码",
+                                    tint = MijianColors.TextSecondary,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                        },
                         shape = RoundedCornerShape(MijianDimens.Control),
                         modifier = Modifier.fillMaxWidth().focusRequester(focusRequester)
                     )

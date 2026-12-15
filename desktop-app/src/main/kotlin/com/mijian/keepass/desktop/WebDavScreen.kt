@@ -38,6 +38,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -69,6 +70,7 @@ fun WebDavScreen(
     var server by remember { mutableStateOf(saved?.serverUrl.orEmpty()) }
     var username by remember { mutableStateOf(saved?.username.orEmpty()) }
     var password by remember { mutableStateOf(saved?.password.orEmpty()) }
+    var passwordVisible by remember { mutableStateOf(false) }
     var currentPath by remember { mutableStateOf(saved?.remotePath.orEmpty()) }
     var entries by remember { mutableStateOf<List<RemoteEntry>>(emptyList()) }
     var loading by remember { mutableStateOf(false) }
@@ -211,7 +213,22 @@ fun WebDavScreen(
                             label = { Text("密码", fontSize = 13.sp) },
                             singleLine = true,
                             enabled = !loading,
-                            visualTransformation = PasswordVisualTransformation(),
+                            visualTransformation = if (passwordVisible) VisualTransformation.None
+                            else PasswordVisualTransformation(),
+                            trailingIcon = {
+                                IconButton(
+                                    onClick = { passwordVisible = !passwordVisible },
+                                    enabled = !loading,
+                                    modifier = Modifier.size(30.dp)
+                                ) {
+                                    Icon(
+                                        if (passwordVisible) MijianIcons.VisibilityOff else MijianIcons.Visibility,
+                                        contentDescription = if (passwordVisible) "隐藏密码" else "显示密码",
+                                        tint = MijianColors.TextSecondary,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                            },
                             shape = RoundedCornerShape(MijianDimens.Control),
                             modifier = Modifier.weight(1f)
                         )
