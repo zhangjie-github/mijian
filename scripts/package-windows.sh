@@ -87,6 +87,41 @@ if [ ! -f "$TMP_JP/wixobj/main.wixobj" ]; then
   exit 1
 fi
 
+# Remember the install directory across upgrades.
+# jpackage picks a new ProductCode per run and always defaults to the same
+# directory, so a major upgrade lands back on C:. Patch the generated main.wxs
+# to read/write the chosen directory in the registry, then recompile it with
+# the same -d variables jpackage uses (WinMsiBundler.prepareMainProjectFile).
+MAIN_WXS="$TMP_JP/config/main.wxs"
+MAIN_OBJ="$TMP_JP/wixobj/main.wixobj"
+if [ -f "$MAIN_WXS" ] && [ -f "$MAIN_OBJ" ]; then
+  cp "$MAIN_OBJ" "$MAIN_OBJ.orig"
+  if python "$(cygpath -w "$ROOT/scripts/patch-main-wxs.py")" "$(cygpath -w "$MAIN_WXS")"; then
+    PRODUCT_CODE="$(python -c 'import uuid; print(uuid.uuid4())')"
+    APP_SIZE_KB="$(du -sk "$APP" | cut -f1)"
+    if candle.exe -nologo "$(cygpath -w "$MAIN_WXS")" \
+      -ext WixUtilExtension \
+      -arch x64 \
+      -out "$(cygpath -w "$MAIN_OBJ")" \
+      -dJpProductCode="$PRODUCT_CODE" \
+      -dJpProductUpgradeCode="$UPGRADE_UUID" \
+      -dJpAllowUpgrades=yes \
+      -dJpAllowDowngrades=yes \
+      -dJpAppName="MijianKeepass" \
+      -dJpAppDescription="KeePass KDBX password manager" \
+      -dJpAppVendor="Mijian" \
+      -dJpAppVersion="$VERSION" \
+      -dJpIcon="$(cygpath -w "$TMP_JP/icons/MijianKeepass.ico")" \
+      -dJpAppSizeKb="$APP_SIZE_KB" \
+      -dJpConfigDir="$(cygpath -w "$TMP_JP/config")"; then
+      echo "main.wxs recompiled with install-dir memory"
+    else
+      echo "warning: candle failed, using jpackage's original main.wixobj"
+      cp "$MAIN_OBJ.orig" "$MAIN_OBJ"
+    fi
+  fi
+fi
+
 echo "linking MSI with -sval"
 light.exe -nologo -sval -spdb \
   -ext WixUtilExtension \
