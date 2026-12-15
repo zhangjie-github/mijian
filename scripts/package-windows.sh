@@ -111,6 +111,7 @@ if [ -f "$MAIN_WXS" ] && [ -f "$MAIN_OBJ" ]; then
       -dJpAppDescription="KeePass KDBX password manager" \
       -dJpAppVendor="Mijian" \
       -dJpAppVersion="$VERSION" \
+      -dJpIsSystemWide=yes \
       -dJpIcon="$(cygpath -w "$TMP_JP/icons/MijianKeepass.ico")" \
       -dJpAppSizeKb="$APP_SIZE_KB" \
       -dJpConfigDir="$(cygpath -w "$TMP_JP/config")"; then
