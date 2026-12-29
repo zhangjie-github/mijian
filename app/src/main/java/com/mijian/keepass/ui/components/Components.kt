@@ -2,10 +2,12 @@ package com.mijian.keepass.ui.components
 
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -145,10 +147,12 @@ fun EntryAvatar(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun MijianCard(
     modifier: Modifier = Modifier,
     onClick: (() -> Unit)? = null,
+    onLongClick: (() -> Unit)? = null,
     contentPadding: Dp = 18.dp,
     content: @Composable ColumnScope.() -> Unit
 ) {
@@ -161,9 +165,20 @@ fun MijianCard(
             BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.55f)),
             RoundedCornerShape(24.dp)
         )
-    val clickable = if (onClick != null) {
-        base.clickable(interactionSource = interaction, indication = null, onClick = onClick)
-    } else base
+    val clickable = when {
+        onClick != null && onLongClick != null -> base.combinedClickable(
+            interactionSource = interaction,
+            indication = null,
+            onClick = onClick,
+            onLongClick = onLongClick
+        )
+        onClick != null -> base.clickable(
+            interactionSource = interaction,
+            indication = null,
+            onClick = onClick
+        )
+        else -> base
+    }
     Column(
         modifier = modifier.then(clickable).padding(contentPadding),
         content = content
@@ -190,11 +205,13 @@ fun SectionHeader(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun GroupPill(
     text: String,
     selected: Boolean,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    onLongClick: (() -> Unit)? = null
 ) {
     val background by animateColorAsState(
         targetValue = if (selected) MaterialTheme.colorScheme.primary
@@ -206,6 +223,11 @@ fun GroupPill(
         else MaterialTheme.colorScheme.onSurfaceVariant,
         label = "pill-text"
     )
+    val interactionModifier = if (onLongClick != null) {
+        Modifier.combinedClickable(onClick = onClick, onLongClick = onLongClick)
+    } else {
+        Modifier.clickable(onClick = onClick)
+    }
     Box(
         modifier = Modifier
             .clip(CircleShape)
@@ -215,7 +237,7 @@ fun GroupPill(
                 if (selected) Color.Transparent else MaterialTheme.colorScheme.outline.copy(alpha = 0.7f),
                 CircleShape
             )
-            .clickable(onClick = onClick)
+            .then(interactionModifier)
             .padding(horizontal = 16.dp, vertical = 9.dp)
     ) {
         Text(

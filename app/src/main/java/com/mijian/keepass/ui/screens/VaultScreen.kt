@@ -28,25 +28,25 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.DriveFileMove
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Clear
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Cloud
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.CreateNewFolder
-import androidx.compose.material.icons.rounded.DeleteOutline
-import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Fingerprint
-import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.RadioButtonUnchecked
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.SearchOff
+import androidx.compose.material.icons.rounded.SelectAll
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -72,14 +72,19 @@ import com.mijian.keepass.platform.android.BiometricCredentialStore
 import com.mijian.keepass.platform.android.BiometricUnlockHelper
 import com.mijian.keepass.platform.android.ClipboardHelper
 import com.mijian.keepass.platform.android.DatabaseRecord
+import com.mijian.keepass.ui.components.DeleteGroupConfirmDialog
 import com.mijian.keepass.ui.components.EmptyState
 import com.mijian.keepass.ui.components.EntryAvatar
 import com.mijian.keepass.ui.components.EntryIcon
 import com.mijian.keepass.ui.components.GradientButton
+import com.mijian.keepass.ui.components.GroupManagerSheet
+import com.mijian.keepass.ui.components.GroupNameInputDialog
 import com.mijian.keepass.ui.components.GroupPill
+import com.mijian.keepass.ui.components.GroupQuickActionsDialog
 import com.mijian.keepass.ui.components.IconCircleButton
 import com.mijian.keepass.ui.components.MainBottomBar
 import com.mijian.keepass.ui.components.MijianCard
+import com.mijian.keepass.ui.components.MoveToGroupDialog
 import com.mijian.keepass.ui.theme.backgroundBrush
 import kotlinx.coroutines.launch
 
@@ -92,8 +97,41 @@ fun VaultScreen(viewModel: AppViewModel) {
     val record = viewModel.unlockedRecord ?: return
 
     var showGroupManager by remember { mutableStateOf(false) }
+    var actionTargetGroup by remember { mutableStateOf<GroupItem?>(null) }
+    var creatingChildForGroup by remember { mutableStateOf<GroupItem?>(null) }
+    var renamingGroup by remember { mutableStateOf<GroupItem?>(null) }
+    var deletingGroup by remember { mutableStateOf<GroupItem?>(null) }
+
+    var selectedEntryIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var showBatchMoveDialog by remember { mutableStateOf(false) }
+    val selectionMode = selectedEntryIds.isNotEmpty()
 
     BiometricEnrollPrompt(viewModel, record)
+
+    val orderedGroups = remember(snapshot) { snapshot.orderedTreeGroups() }
+    val topGroups = remember(orderedGroups) {
+        orderedGroups.filter { it.depth == 0 }.map { it.group }
+    }
+    val activeTopGroupId = remember(snapshot, viewModel.selectedGroupId) {
+        var curId = viewModel.selectedGroupId
+        val visited = HashSet<String>()
+        while (curId != null && visited.add(curId)) {
+            val g = snapshot.groupById(curId) ?: break
+            val p = g.parentId
+            if (p == null || snapshot.isRootGroup(p)) break
+            curId = p
+        }
+        curId
+    }
+    val subGroups = remember(snapshot, viewModel.selectedGroupId, activeTopGroupId) {
+        val selected = viewModel.selectedGroupId
+        when {
+            selected == null -> emptyList()
+            snapshot.childGroupsOf(selected).isNotEmpty() -> snapshot.childGroupsOf(selected)
+            activeTopGroupId != null -> snapshot.childGroupsOf(activeTopGroupId)
+            else -> emptyList()
+        }
+    }
 
     val selectedGroupTitle = remember(snapshot, viewModel.selectedGroupId) {
         viewModel.selectedGroupId?.let { snapshot.groupById(it)?.title }
@@ -199,11 +237,12 @@ fun VaultScreen(viewModel: AppViewModel) {
                             onClick = { viewModel.selectGroup(null) }
                         )
                     }
-                    items(viewModel.topGroups, key = { it.id }) { group ->
+                    items(topGroups, key = { it.id }) { group ->
                         GroupPill(
                             text = group.title.ifBlank { "未命名分组" },
-                            selected = viewModel.selectedGroupId == group.id,
-                            onClick = { viewModel.selectGroup(group.id) }
+                            selected = activeTopGroupId == group.id,
+                            onClick = { viewModel.selectGroup(group.id) },
+                            onLongClick = { actionTargetGroup = group }
                         )
                     }
                 }
@@ -218,23 +257,118 @@ fun VaultScreen(viewModel: AppViewModel) {
                 Spacer(Modifier.width(20.dp))
             }
 
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 22.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = selectedGroupTitle ?: "全部条目",
-                    style = MaterialTheme.typography.titleSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Spacer(Modifier.weight(1f))
-                Text(
-                    text = "${visibleEntries.size} 项",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+            if (subGroups.isNotEmpty()) {
+                Spacer(Modifier.height(7.dp))
+                LazyRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    contentPadding = PaddingValues(horizontal = 20.dp),
+                    horizontalArrangement = Arrangement.spacedBy(7.dp)
+                ) {
+                    if (activeTopGroupId != null && viewModel.selectedGroupId != activeTopGroupId) {
+                        item(key = "__parent__") {
+                            val parentLabel = snapshot.groupById(activeTopGroupId)?.title.orEmpty()
+                            GroupPill(
+                                text = "全部 $parentLabel",
+                                selected = false,
+                                onClick = { viewModel.selectGroup(activeTopGroupId) }
+                            )
+                        }
+                    }
+                    items(subGroups, key = { it.id }) { sub ->
+                        GroupPill(
+                            text = sub.title.ifBlank { "未命名分组" },
+                            selected = viewModel.selectedGroupId == sub.id,
+                            onClick = { viewModel.selectGroup(sub.id) },
+                            onLongClick = { actionTargetGroup = sub }
+                        )
+                    }
+                }
+            }
+
+            if (selectionMode) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp, vertical = 8.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.1f))
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    IconButton(
+                        onClick = { selectedEntryIds = emptySet() },
+                        modifier = Modifier.size(30.dp)
+                    ) {
+                        Icon(
+                            Icons.Rounded.Close,
+                            contentDescription = "取消多选",
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        text = "已选 ${selectedEntryIds.size} 项",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.weight(1f)
+                    )
+                    IconButton(
+                        onClick = {
+                            val allIds = visibleEntries.map { it.id }.toSet()
+                            selectedEntryIds = if (selectedEntryIds.size == allIds.size) emptySet() else allIds
+                        },
+                        modifier = Modifier.size(32.dp)
+                    ) {
+                        Icon(
+                            Icons.Rounded.SelectAll,
+                            contentDescription = "全选",
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                    Spacer(Modifier.width(6.dp))
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(MaterialTheme.colorScheme.primary)
+                            .clickable(enabled = !viewModel.saving) { showBatchMoveDialog = true }
+                            .padding(horizontal = 12.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            Icons.AutoMirrored.Rounded.DriveFileMove,
+                            null,
+                            tint = MaterialTheme.colorScheme.onPrimary,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(Modifier.width(5.dp))
+                        Text(
+                            text = "移至分组",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onPrimary
+                        )
+                    }
+                }
+            } else {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 22.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = selectedGroupTitle ?: "全部条目",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(Modifier.weight(1f))
+                    Text(
+                        text = "${visibleEntries.size} 项 · 长按可整理",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
             }
 
             if (visibleEntries.isEmpty()) {
@@ -267,10 +401,26 @@ fun VaultScreen(viewModel: AppViewModel) {
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     items(visibleEntries, key = { it.id }) { entry ->
+                        val isEntrySelected = entry.id in selectedEntryIds
                         EntryRow(
                             entry = entry,
                             customIcons = snapshot.customIcons,
-                            onClick = { viewModel.openEntry(entry.id) },
+                            selectionMode = selectionMode,
+                            selected = isEntrySelected,
+                            onClick = {
+                                if (selectionMode) {
+                                    selectedEntryIds = if (isEntrySelected) {
+                                        selectedEntryIds - entry.id
+                                    } else {
+                                        selectedEntryIds + entry.id
+                                    }
+                                } else {
+                                    viewModel.openEntry(entry.id)
+                                }
+                            },
+                            onLongClick = {
+                                selectedEntryIds = selectedEntryIds + entry.id
+                            },
                             onCopyPassword = {
                                 scope.launch {
                                     val chars = viewModel.readPassword(entry.id)
@@ -302,189 +452,88 @@ fun VaultScreen(viewModel: AppViewModel) {
     }
 
     if (showGroupManager) {
-        GroupManagerDialog(
-            groups = viewModel.selectableGroups,
+        GroupManagerSheet(
+            treeNodes = orderedGroups,
+            selectedGroupId = viewModel.selectedGroupId,
             entryCountFor = { groupId -> snapshot.entriesInGroup(groupId).size },
             busy = viewModel.saving,
-            onCreate = { title -> viewModel.createGroup(null, title) },
+            onSelectGroup = viewModel::selectGroup,
+            onCreate = { parentId, title -> viewModel.createGroup(parentId, title) },
             onRename = { group, newTitle -> viewModel.renameGroup(group.id, newTitle) },
-            onDelete = { group -> viewModel.deleteGroup(group) },
+            onDelete = { group, keepEntries -> viewModel.deleteGroup(group, keepEntries) },
             onDismiss = { showGroupManager = false }
         )
     }
-}
 
-@Composable
-private fun GroupManagerDialog(
-    groups: List<GroupItem>,
-    entryCountFor: (String) -> Int,
-    busy: Boolean,
-    onCreate: (String) -> Unit,
-    onRename: (GroupItem, String) -> Unit,
-    onDelete: (GroupItem) -> Unit,
-    onDismiss: () -> Unit
-) {
-    var newGroupName by remember { mutableStateOf("") }
-    var renamingGroup by remember { mutableStateOf<GroupItem?>(null) }
-    var renameText by remember { mutableStateOf("") }
-    var deletingGroup by remember { mutableStateOf<GroupItem?>(null) }
+    actionTargetGroup?.let { group ->
+        GroupQuickActionsDialog(
+            group = group,
+            entryCount = snapshot.entriesInGroup(group.id).size,
+            onCreateChild = { creatingChildForGroup = group },
+            onRename = { renamingGroup = group },
+            onDelete = { deletingGroup = group },
+            onDismiss = { actionTargetGroup = null }
+        )
+    }
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("分组管理") },
-        text = {
-            Column(modifier = Modifier.fillMaxWidth()) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    OutlinedTextField(
-                        value = newGroupName,
-                        onValueChange = { newGroupName = it },
-                        placeholder = { Text("新建分组名称") },
-                        singleLine = true,
-                        enabled = !busy,
-                        modifier = Modifier.weight(1f)
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    TextButton(
-                        enabled = !busy && newGroupName.isNotBlank(),
-                        onClick = {
-                            onCreate(newGroupName)
-                            newGroupName = ""
-                        }
-                    ) {
-                        Text("创建")
-                    }
-                }
-                Spacer(Modifier.height(12.dp))
-                if (groups.isEmpty()) {
-                    Text(
-                        text = "暂无自定义分组。",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                } else {
-                    LazyColumn(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(max = 260.dp)
-                    ) {
-                        items(groups, key = { it.id }) { group ->
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Folder,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                                Spacer(Modifier.width(8.dp))
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = group.title.ifBlank { "未命名分组" },
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    Text(
-                                        text = "${entryCountFor(group.id)} 个条目",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                                IconButton(
-                                    enabled = !busy,
-                                    onClick = {
-                                        renamingGroup = group
-                                        renameText = group.title
-                                    },
-                                    modifier = Modifier.size(34.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Edit,
-                                        contentDescription = "重命名分组",
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                }
-                                IconButton(
-                                    enabled = !busy,
-                                    onClick = { deletingGroup = group },
-                                    modifier = Modifier.size(34.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.DeleteOutline,
-                                        contentDescription = "删除分组",
-                                        tint = MaterialTheme.colorScheme.error,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                }
-                            }
-                            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
-                        }
-                    }
-                }
-            }
-        },
-        confirmButton = {
-            TextButton(onClick = onDismiss) { Text("完成") }
-        }
-    )
+    creatingChildForGroup?.let { parent ->
+        GroupNameInputDialog(
+            title = "在「${parent.title.ifBlank { "未命名分组" }}」下新建子分组",
+            label = "子分组名称",
+            initialValue = "",
+            confirmText = "创建",
+            onConfirm = { title ->
+                viewModel.createGroup(parent.id, title)
+                creatingChildForGroup = null
+            },
+            onDismiss = { creatingChildForGroup = null }
+        )
+    }
 
     renamingGroup?.let { group ->
-        AlertDialog(
-            onDismissRequest = { renamingGroup = null },
-            title = { Text("重命名分组") },
-            text = {
-                OutlinedTextField(
-                    value = renameText,
-                    onValueChange = { renameText = it },
-                    label = { Text("新名称") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
+        GroupNameInputDialog(
+            title = "重命名分组",
+            label = "新名称",
+            initialValue = group.title,
+            confirmText = "保存",
+            onConfirm = { next ->
+                viewModel.renameGroup(group.id, next)
+                renamingGroup = null
             },
-            confirmButton = {
-                TextButton(
-                    enabled = renameText.isNotBlank(),
-                    onClick = {
-                        onRename(group, renameText)
-                        renamingGroup = null
-                    }
-                ) { Text("保存") }
-            },
-            dismissButton = {
-                TextButton(onClick = { renamingGroup = null }) { Text("取消") }
-            }
+            onDismiss = { renamingGroup = null }
         )
     }
 
     deletingGroup?.let { group ->
-        val count = entryCountFor(group.id)
-        AlertDialog(
-            onDismissRequest = { deletingGroup = null },
-            title = { Text("删除分组「${group.title}」？") },
-            text = {
-                Text(
-                    if (count > 0) {
-                        "该分组下的 $count 个条目及子分组也将一并删除，此操作无法撤销。"
-                    } else {
-                        "删除后无法撤销。"
-                    }
-                )
+        DeleteGroupConfirmDialog(
+            group = group,
+            entryCount = snapshot.entriesInGroup(group.id).size,
+            hasSubgroups = snapshot.childGroupsOf(group.id).isNotEmpty(),
+            onDeleteKeepEntries = {
+                viewModel.deleteGroup(group, moveEntriesToParent = true)
+                deletingGroup = null
             },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        onDelete(group)
-                        deletingGroup = null
-                    }
-                ) { Text("删除", color = MaterialTheme.colorScheme.error) }
+            onDeleteWithEntries = {
+                viewModel.deleteGroup(group, moveEntriesToParent = false)
+                deletingGroup = null
             },
-            dismissButton = {
-                TextButton(onClick = { deletingGroup = null }) { Text("取消") }
-            }
+            onDismiss = { deletingGroup = null }
+        )
+    }
+
+    if (showBatchMoveDialog && selectedEntryIds.isNotEmpty()) {
+        MoveToGroupDialog(
+            title = "将 ${selectedEntryIds.size} 个条目移至分组",
+            treeNodes = orderedGroups,
+            currentGroupId = viewModel.selectedGroupId,
+            onSelectGroup = { targetId ->
+                val ids = selectedEntryIds.toList()
+                showBatchMoveDialog = false
+                selectedEntryIds = emptySet()
+                viewModel.moveEntries(ids, targetId)
+            },
+            onCreateGroup = { title -> viewModel.createGroup(null, title) },
+            onDismiss = { showBatchMoveDialog = false }
         )
     }
 }
@@ -554,13 +603,27 @@ private fun SearchField(
 private fun EntryRow(
     entry: EntryItem,
     customIcons: Map<String, ByteArray>,
+    selectionMode: Boolean,
+    selected: Boolean,
     onClick: () -> Unit,
+    onLongClick: () -> Unit,
     onCopyPassword: () -> Unit
 ) {
     val title = entry.title.ifBlank { "未命名条目" }
     val username = entry.username
-    MijianCard(onClick = onClick, contentPadding = 10.dp) {
+    MijianCard(onClick = onClick, onLongClick = onLongClick, contentPadding = 10.dp) {
         Row(verticalAlignment = Alignment.CenterVertically) {
+            if (selectionMode) {
+                Icon(
+                    imageVector = if (selected) Icons.Rounded.CheckCircle
+                    else Icons.Rounded.RadioButtonUnchecked,
+                    contentDescription = null,
+                    tint = if (selected) MaterialTheme.colorScheme.primary
+                    else MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(22.dp)
+                )
+                Spacer(Modifier.width(10.dp))
+            }
             EntryIcon(
                 entry = entry,
                 customIcons = customIcons,
@@ -612,15 +675,17 @@ private fun EntryRow(
                     overflow = TextOverflow.Ellipsis
                 )
             }
-            Spacer(Modifier.width(6.dp))
-            IconCircleButton(
-                icon = Icons.Rounded.ContentCopy,
-                contentDescription = "复制密码",
-                onClick = onCopyPassword,
-                tint = MaterialTheme.colorScheme.primary,
-                background = MaterialTheme.colorScheme.primary.copy(alpha = 0.1f),
-                size = 34.dp
-            )
+            if (!selectionMode) {
+                Spacer(Modifier.width(6.dp))
+                IconCircleButton(
+                    icon = Icons.Rounded.ContentCopy,
+                    contentDescription = "复制密码",
+                    onClick = onCopyPassword,
+                    tint = MaterialTheme.colorScheme.primary,
+                    background = MaterialTheme.colorScheme.primary.copy(alpha = 0.1f),
+                    size = 34.dp
+                )
+            }
         }
     }
 }

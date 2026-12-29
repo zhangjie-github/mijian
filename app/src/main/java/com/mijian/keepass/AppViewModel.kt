@@ -178,8 +178,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     val topGroups: List<GroupItem>
         get() = snapshot?.topLevelGroups().orEmpty()
 
+    val orderedGroups: List<com.mijian.keepass.core.vault.GroupTreeNode>
+        get() = snapshot?.orderedTreeGroups().orEmpty()
+
     val selectableGroups: List<GroupItem>
-        get() = snapshot?.nonRootGroups().orEmpty()
+        get() = snapshot?.orderedTreeGroups()?.map { it.group }.orEmpty()
 
     private val processLifecycleObserver = object : DefaultLifecycleObserver {
         override fun onStart(owner: LifecycleOwner) {
@@ -798,25 +801,35 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun deleteGroup(group: GroupItem) {
+    fun deleteGroup(group: GroupItem, moveEntriesToParent: Boolean = false) {
         if (saving) return
         saving = true
         viewModelScope.launch {
             val result = withContext(Dispatchers.IO) {
                 runCatching {
-                    AndroidVaultSession.deleteGroup(group.id)
+                    AndroidVaultSession.deleteGroup(group.id, moveEntriesToParent)
                     AndroidVaultSession.snapshot()
                 }
             }
             saving = false
             result.onSuccess { updated ->
                 if (!inBackground) {
-                    val removedIds = snapshot?.groupIdsIncluding(group.id).orEmpty()
+                    val removedIds = if (moveEntriesToParent) {
+                        setOf(group.id)
+                    } else {
+                        snapshot?.groupIdsIncluding(group.id).orEmpty()
+                    }
                     if (selectedGroupId in removedIds) {
-                        selectedGroupId = null
+                        selectedGroupId = group.parentId?.takeUnless { updated.isRootGroup(it) }
                     }
                     snapshot = updated
-                    showMessage("已删除分组「${group.title}」")
+                    showMessage(
+                        if (moveEntriesToParent) {
+                            "已删除分组「${group.title}」，条目已移至上级分组"
+                        } else {
+                            "已删除分组「${group.title}」"
+                        }
+                    )
                 }
                 unlockedRecord?.let { record ->
                     databaseStore.touch(record)
@@ -824,6 +837,36 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }.onFailure {
                 showMessage("删除分组失败：${it.message ?: "无法写入数据库"}")
+            }
+        }
+    }
+
+    fun moveEntries(entryIds: List<String>, targetGroupId: String?) {
+        if (saving || entryIds.isEmpty()) return
+        saving = true
+        val targetName = targetGroupId?.let { snapshot?.groupById(it)?.title?.ifBlank { "未命名分组" } } ?: "根分组"
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    AndroidVaultSession.moveEntries(entryIds, targetGroupId)
+                    AndroidVaultSession.snapshot()
+                }
+            }
+            saving = false
+            result.onSuccess { updated ->
+                if (!inBackground) {
+                    snapshot = updated
+                    showMessage(
+                        if (entryIds.size == 1) "已移至「$targetName」"
+                        else "已将 ${entryIds.size} 个条目移至「$targetName」"
+                    )
+                }
+                unlockedRecord?.let { record ->
+                    databaseStore.touch(record)
+                    scheduleBackgroundSync(record)
+                }
+            }.onFailure {
+                showMessage("移动失败：${it.message ?: "无法写入数据库"}")
             }
         }
     }

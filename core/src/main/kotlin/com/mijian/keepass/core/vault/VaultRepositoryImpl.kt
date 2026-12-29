@@ -97,11 +97,35 @@ class VaultRepositoryImpl(
             engine.renameGroup(session, groupId, newTitle)
         }
 
-    override suspend fun deleteGroup(groupId: String) {
+    override suspend fun deleteGroup(
+        groupId: String,
+        moveEntriesToParent: Boolean
+    ) {
         mutex.withLock {
             val session = current ?: throw IllegalStateException("数据库尚未解锁")
             val expectedGeneration = generation
-            val mutation = engine.deleteGroup(session, groupId)
+            val mutation = engine.deleteGroup(session, groupId, moveEntriesToParent)
+            try {
+                engine.save(session, SaveOptions()) {
+                    generation == expectedGeneration && current === session
+                }
+                mutation.commit()
+            } catch (error: Exception) {
+                runCatching { mutation.rollback() }
+                throw error
+            }
+        }
+    }
+
+    override suspend fun moveEntries(
+        entryIds: List<String>,
+        targetGroupId: String?
+    ) {
+        if (entryIds.isEmpty()) return
+        mutex.withLock {
+            val session = current ?: throw IllegalStateException("数据库尚未解锁")
+            val expectedGeneration = generation
+            val mutation = engine.moveEntries(session, entryIds, targetGroupId)
             try {
                 engine.save(session, SaveOptions()) {
                     generation == expectedGeneration && current === session

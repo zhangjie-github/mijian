@@ -93,6 +93,26 @@ interface VaultEngine {
     ): GroupMutation
 
     /**
+     * Deletes a group; when [moveEntriesToParent] is true, its direct entries
+     * and child groups are safely reparented to the parent group before removal.
+     */
+    fun deleteGroup(
+        session: VaultSession,
+        groupId: String,
+        moveEntriesToParent: Boolean
+    ): GroupMutation = deleteGroup(session, groupId)
+
+    /**
+     * Moves one or more entries into [targetGroupId] (or root group when null)
+     * in a single atomic save without reading or rewriting entry secrets.
+     */
+    fun moveEntries(
+        session: VaultSession,
+        entryIds: List<String>,
+        targetGroupId: String?
+    ): GroupMutation = throw UnsupportedOperationException("当前引擎不支持移动条目")
+
+    /**
      * Reads the password of one entry on demand.
      *
      * Deliberately not part of [EntryItem]: snapshots may live in the UI for a

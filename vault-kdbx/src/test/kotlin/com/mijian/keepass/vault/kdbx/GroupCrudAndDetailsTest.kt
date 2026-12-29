@@ -128,4 +128,46 @@ class GroupCrudAndDetailsTest {
         assertTrue(code.secondsRemaining in 0..code.periodSeconds)
         repo.lock()
     }
+
+    @Test
+    fun `moves entries across groups and safely dissolves group keeping entries`(): Unit = runBlocking {
+        val dbFile = tempDir.resolve("group-move.kdbx").toFile()
+        KdbxVaultEngine(tempDir.resolve("c0").toFile())
+            .createDatabase(dbFile, "Vault", UnlockCredential("pwd".toCharArray()))
+
+        val ref = DatabaseRef(dbFile.name, "Vault", dbFile.absolutePath)
+        val repo1 = VaultRepositoryImpl(KdbxVaultEngine(tempDir.resolve("c1").toFile()))
+        repo1.unlock(ref, UnlockCredential("pwd".toCharArray()))
+
+        val work = repo1.createGroup(null, "工作")
+        val dev = repo1.createGroup(work.id, "开发")
+        val personal = repo1.createGroup(null, "个人")
+
+        val e1 = repo1.createEntry(
+            EntryDraft(personal.id, "GitHub", "u1", "p1".toCharArray(), "", "", null, null)
+        )
+        val e2 = repo1.createEntry(
+            EntryDraft(personal.id, "GitLab", "u2", "p2".toCharArray(), "", "", null, null)
+        )
+
+        repo1.moveEntries(listOf(e1.id, e2.id), dev.id)
+        val afterMove = repo1.snapshot()
+        assertEquals(dev.id, afterMove.entryById(e1.id)?.groupId)
+        assertEquals(dev.id, afterMove.entryById(e2.id)?.groupId)
+
+        val tree = afterMove.orderedTreeGroups()
+        assertEquals(listOf("个人", "工作", "开发"), tree.map { it.group.title })
+        assertEquals(listOf(0, 0, 1), tree.map { it.depth })
+
+        repo1.deleteGroup(dev.id, moveEntriesToParent = true)
+        repo1.lock()
+
+        val repo2 = VaultRepositoryImpl(KdbxVaultEngine(tempDir.resolve("c2").toFile()))
+        repo2.unlock(ref, UnlockCredential("pwd".toCharArray()))
+        val reopened = repo2.snapshot()
+        assertNull(reopened.groupById(dev.id))
+        assertEquals(work.id, reopened.entryById(e1.id)?.groupId)
+        assertEquals(work.id, reopened.entryById(e2.id)?.groupId)
+        repo2.lock()
+    }
 }

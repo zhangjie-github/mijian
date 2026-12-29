@@ -25,6 +25,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.DriveFileMove
 import androidx.compose.material.icons.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
@@ -70,6 +71,7 @@ import com.mijian.keepass.platform.android.ClipboardHelper
 import com.mijian.keepass.ui.components.EntryIcon
 import com.mijian.keepass.ui.components.IconCircleButton
 import com.mijian.keepass.ui.components.MijianCard
+import com.mijian.keepass.ui.components.MoveToGroupDialog
 import com.mijian.keepass.ui.theme.BrandGradientBlue
 import com.mijian.keepass.ui.theme.backgroundBrush
 import com.mijian.keepass.util.Formats
@@ -97,6 +99,7 @@ fun EntryDetailScreen(viewModel: AppViewModel, entryId: String) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var showDeleteDialog by remember(entry.id) { mutableStateOf(false) }
+    var showMoveGroupDialog by remember(entry.id) { mutableStateOf(false) }
     var otp by remember(entry.id) { mutableStateOf<TotpCode?>(null) }
     var extraFields by remember(entry.id, entry.lastModificationTimeMillis) {
         mutableStateOf<List<FieldDraft>>(emptyList())
@@ -154,6 +157,14 @@ fun EntryDetailScreen(viewModel: AppViewModel, entryId: String) {
                 color = MaterialTheme.colorScheme.onBackground
             )
             Spacer(Modifier.weight(1f))
+            IconCircleButton(
+                icon = Icons.AutoMirrored.Rounded.DriveFileMove,
+                contentDescription = "移至分组",
+                onClick = { showMoveGroupDialog = true },
+                tint = MaterialTheme.colorScheme.primary,
+                background = MaterialTheme.colorScheme.primary.copy(alpha = 0.1f)
+            )
+            Spacer(Modifier.width(8.dp))
             IconCircleButton(
                 icon = Icons.Rounded.Edit,
                 contentDescription = "编辑条目",
@@ -300,7 +311,11 @@ fun EntryDetailScreen(viewModel: AppViewModel, entryId: String) {
             }
 
             Spacer(Modifier.height(14.dp))
-            MetadataCard(entry = entry, groupTitle = groupTitle)
+            MetadataCard(
+                entry = entry,
+                groupTitle = groupTitle,
+                onChangeGroup = { showMoveGroupDialog = true }
+            )
 
             Spacer(Modifier.height(14.dp))
             DeleteEntryButton(
@@ -309,6 +324,20 @@ fun EntryDetailScreen(viewModel: AppViewModel, entryId: String) {
             )
             Spacer(Modifier.height(30.dp))
         }
+    }
+
+    if (showMoveGroupDialog) {
+        MoveToGroupDialog(
+            title = "移至分组",
+            treeNodes = snapshot.orderedTreeGroups(),
+            currentGroupId = entry.groupId?.takeUnless { snapshot.isRootGroup(it) },
+            onSelectGroup = { targetId ->
+                showMoveGroupDialog = false
+                viewModel.moveEntries(listOf(entry.id), targetId)
+            },
+            onCreateGroup = { title -> viewModel.createGroup(null, title) },
+            onDismiss = { showMoveGroupDialog = false }
+        )
     }
 
     if (showDeleteDialog) {
@@ -743,7 +772,11 @@ private fun ExtraFieldRow(
 }
 
 @Composable
-private fun MetadataCard(entry: EntryItem, groupTitle: String) {
+private fun MetadataCard(
+    entry: EntryItem,
+    groupTitle: String,
+    onChangeGroup: () -> Unit
+) {
     MijianCard(contentPadding = 18.dp) {
         Text(text = "详细信息", style = MaterialTheme.typography.titleSmall)
         Spacer(Modifier.height(12.dp))
@@ -751,7 +784,33 @@ private fun MetadataCard(entry: EntryItem, groupTitle: String) {
         Spacer(Modifier.height(8.dp))
         MetaRow(label = "最后修改", value = Formats.date(entry.lastModificationTimeMillis))
         Spacer(Modifier.height(8.dp))
-        MetaRow(label = "所属分组", value = groupTitle)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "所属分组",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.width(92.dp)
+            )
+            Text(
+                text = groupTitle,
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.weight(1f)
+            )
+            Text(
+                text = "更换",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.09f))
+                    .clickable(onClick = onChangeGroup)
+                    .padding(horizontal = 10.dp, vertical = 4.dp)
+            )
+        }
     }
 }
 

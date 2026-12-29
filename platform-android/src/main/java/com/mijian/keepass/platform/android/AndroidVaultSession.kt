@@ -133,8 +133,18 @@ object AndroidVaultSession {
             requireRepository().renameGroup(groupId, newTitle)
         }
 
-    suspend fun deleteGroup(groupId: String) = withContext(Dispatchers.IO) {
-        requireRepository().deleteGroup(groupId)
+    suspend fun deleteGroup(
+        groupId: String,
+        moveEntriesToParent: Boolean = false
+    ) = withContext(Dispatchers.IO) {
+        requireRepository().deleteGroup(groupId, moveEntriesToParent)
+    }
+
+    suspend fun moveEntries(
+        entryIds: List<String>,
+        targetGroupId: String?
+    ) = withContext(Dispatchers.IO) {
+        requireRepository().moveEntries(entryIds, targetGroupId)
     }
 
     suspend fun readPassword(entryId: String): CharArray? = withContext(Dispatchers.IO) {

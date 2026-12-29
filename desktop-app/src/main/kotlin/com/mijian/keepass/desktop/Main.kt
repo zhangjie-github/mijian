@@ -26,6 +26,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -83,6 +84,7 @@ import com.mijian.keepass.core.vault.EntryItem
 import com.mijian.keepass.core.vault.EntrySortOrder
 import com.mijian.keepass.core.vault.FieldDraft
 import com.mijian.keepass.core.vault.GroupItem
+import com.mijian.keepass.core.vault.GroupTreeNode
 import com.mijian.keepass.core.vault.TotpCode
 import com.mijian.keepass.core.vault.UnlockCredential
 import com.mijian.keepass.core.vault.VaultRepositoryImpl
@@ -828,15 +830,23 @@ private fun VaultScreen(
                     }
                 }
             },
-            onDeleteGroup = { group ->
+            onDeleteGroup = { group, moveEntriesToParent ->
                 scope.launch {
                     try {
-                        val removedIds = snapshot.groupIdsIncluding(group.id)
+                        val removedIds = if (moveEntriesToParent) {
+                            setOf(group.id)
+                        } else {
+                            snapshot.groupIdsIncluding(group.id)
+                        }
                         withContext(Dispatchers.IO) {
-                            repository.deleteGroup(group.id)
+                            repository.deleteGroup(group.id, moveEntriesToParent)
                         }
                         if (selectedGroupId in removedIds) {
-                            selectedGroupId = null
+                            selectedGroupId = if (moveEntriesToParent) {
+                                group.parentId?.takeUnless { snapshot.isRootGroup(it) }
+                            } else {
+                                null
+                            }
                             selectedEntryId = null
                         }
                         val updated = withContext(Dispatchers.IO) { repository.snapshot() }
@@ -865,6 +875,7 @@ private fun VaultScreen(
         VDivider()
         EntryListPane(
             entries = entries,
+            snapshot = snapshot,
             selectedId = selected?.id,
             query = searchQuery,
             sortOrder = sortOrder,
@@ -872,7 +883,21 @@ private fun VaultScreen(
             onQueryChange = { searchQuery = it },
             onSortOrderChange = { sortOrder = it },
             onSelect = { selectedEntryId = it },
-            onCreate = { creatingEntry = true }
+            onCreate = { creatingEntry = true },
+            onMoveEntries = { entryIds, targetGroupId ->
+                scope.launch {
+                    try {
+                        withContext(Dispatchers.IO) {
+                            repository.moveEntries(entryIds, targetGroupId)
+                        }
+                        val updated = withContext(Dispatchers.IO) { repository.snapshot() }
+                        onSnapshotChange(updated, source)
+                        runRemoteSync(source, updated, SyncDirection.UPLOAD)
+                    } catch (t: Throwable) {
+                        syncStatus = "移动条目失败：${t.message}"
+                    }
+                }
+            }
         )
         VDivider()
         DetailPane(
@@ -882,6 +907,20 @@ private fun VaultScreen(
             clipboard = clipboard,
             modifier = Modifier.weight(1f),
             onEdit = { entry -> editingEntryId = entry.id },
+            onMoveToGroup = { entry, targetGroupId ->
+                scope.launch {
+                    try {
+                        withContext(Dispatchers.IO) {
+                            repository.moveEntries(listOf(entry.id), targetGroupId)
+                        }
+                        val updated = withContext(Dispatchers.IO) { repository.snapshot() }
+                        onSnapshotChange(updated, source)
+                        runRemoteSync(source, updated, SyncDirection.UPLOAD)
+                    } catch (t: Throwable) {
+                        syncStatus = "移动分组失败：${t.message}"
+                    }
+                }
+            },
             onDelete = { entry ->
                 scope.launch {
                     try {
@@ -912,7 +951,7 @@ private fun SidebarPane(
     onSelectGroup: (String?) -> Unit,
     onCreateGroup: (parentId: String?, title: String) -> Unit,
     onRenameGroup: (GroupItem, String) -> Unit,
-    onDeleteGroup: (GroupItem) -> Unit,
+    onDeleteGroup: (GroupItem, moveEntriesToParent: Boolean) -> Unit,
     syncStatus: String?,
     syncConflict: SyncOutcome.Conflict?,
     syncBusy: Boolean,
@@ -930,6 +969,25 @@ private fun SidebarPane(
     var renamingGroup by remember { mutableStateOf<GroupItem?>(null) }
     var renameText by remember { mutableStateOf("") }
     var deletingGroup by remember { mutableStateOf<GroupItem?>(null) }
+    var collapsedGroupIds by remember { mutableStateOf(setOf<String>()) }
+
+    val orderedNodes = remember(snapshot) { snapshot.orderedTreeGroups() }
+    val groupById = remember(snapshot) { snapshot.groups.associateBy { it.id } }
+    val visibleNodes = remember(orderedNodes, collapsedGroupIds) {
+        orderedNodes.filter { node ->
+            var ancestorId = node.group.parentId
+            var hidden = false
+            val seen = HashSet<String>()
+            while (ancestorId != null && seen.add(ancestorId)) {
+                if (ancestorId in collapsedGroupIds) {
+                    hidden = true
+                    break
+                }
+                ancestorId = groupById[ancestorId]?.parentId
+            }
+            !hidden
+        }
+    }
 
     if (creatingGroup) {
         AlertDialog(
@@ -963,11 +1021,11 @@ private fun SidebarPane(
                                         parentMenuOpen = false
                                     }
                                 )
-                                snapshot.nonRootGroups().forEach { group ->
+                                orderedNodes.forEach { node ->
                                     DropdownMenuItem(
-                                        text = { Text(group.title.ifBlank { "(未命名分组)" }, fontSize = 12.sp) },
+                                        text = { Text(indentedGroupLabel(node), fontSize = 12.sp) },
                                         onClick = {
-                                            newGroupParentId = group.id
+                                            newGroupParentId = node.group.id
                                             parentMenuOpen = false
                                         }
                                     )
@@ -983,6 +1041,9 @@ private fun SidebarPane(
                     onClick = {
                         val title = newGroupName.trim()
                         val parent = newGroupParentId
+                        if (parent != null) {
+                            collapsedGroupIds = collapsedGroupIds - parent
+                        }
                         creatingGroup = false
                         newGroupName = ""
                         onCreateGroup(parent, title)
@@ -1026,24 +1087,89 @@ private fun SidebarPane(
     }
 
     deletingGroup?.let { group ->
+        val name = group.title.ifBlank { "(未命名分组)" }
         val count = snapshot.entriesInGroup(group.id).size
+        val hasChildren = snapshot.childGroupsOf(group.id).isNotEmpty()
+        val hasContents = count > 0 || hasChildren
         AlertDialog(
             onDismissRequest = { deletingGroup = null },
-            title = { Text("删除分组", fontSize = 17.sp, fontWeight = FontWeight.SemiBold) },
+            title = { Text("删除分组「$name」", fontSize = 17.sp, fontWeight = FontWeight.SemiBold) },
             text = {
-                Text(
-                    if (count > 0) {
-                        "确定删除「${group.title.ifBlank { "(未命名分组)" }}」？其下 $count 个条目与子分组也会一并删除，此操作不可撤销。"
-                    } else {
-                        "确定删除分组「${group.title.ifBlank { "(未命名分组)" }}」？此操作不可撤销。"
+                if (!hasContents) {
+                    Text("确定删除空分组「$name」？此操作不可撤销。", fontSize = 13.sp)
+                } else {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text(
+                            buildString {
+                                append("该分组下有 ")
+                                if (count > 0) append("$count 个条目")
+                                if (count > 0 && hasChildren) append("和")
+                                if (hasChildren) append("子分组")
+                                append("，请选择删除方式：")
+                            },
+                            fontSize = 13.sp,
+                            color = MijianColors.TextSecondary
+                        )
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(MijianColors.AccentSoft)
+                                .border(1.dp, MijianColors.Accent.copy(alpha = 0.4f), RoundedCornerShape(10.dp))
+                                .clickable {
+                                    deletingGroup = null
+                                    onDeleteGroup(group, true)
+                                }
+                                .padding(12.dp)
+                        ) {
+                            Text(
+                                "仅删除分组（推荐）",
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MijianColors.Accent
+                            )
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                "保留所有条目与子分组，自动移至上级分组",
+                                fontSize = 11.5.sp,
+                                color = MijianColors.TextSecondary
+                            )
+                        }
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(MijianColors.Danger.copy(alpha = 0.06f))
+                                .border(1.dp, MijianColors.Danger.copy(alpha = 0.35f), RoundedCornerShape(10.dp))
+                                .clickable {
+                                    deletingGroup = null
+                                    onDeleteGroup(group, false)
+                                }
+                                .padding(12.dp)
+                        ) {
+                            Text(
+                                "连同条目一并删除",
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MijianColors.Danger
+                            )
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                "永久删除该分组及其下全部条目与子分组，不可撤销",
+                                fontSize = 11.5.sp,
+                                color = MijianColors.TextSecondary
+                            )
+                        }
                     }
-                )
+                }
             },
             confirmButton = {
-                TextButton(onClick = {
-                    deletingGroup = null
-                    onDeleteGroup(group)
-                }) { Text("删除", color = MijianColors.Danger) }
+                if (!hasContents) {
+                    TextButton(onClick = {
+                        deletingGroup = null
+                        onDeleteGroup(group, false)
+                    }) { Text("删除", color = MijianColors.Danger) }
+                }
             },
             dismissButton = {
                 TextButton(onClick = { deletingGroup = null }) { Text("取消") }
@@ -1130,24 +1256,42 @@ private fun SidebarPane(
                     title = "全部条目",
                     count = snapshot.entries.size,
                     depth = 0,
+                    hasChildren = false,
+                    expanded = false,
                     selected = selectedGroupId == null,
                     editable = false,
                     onClick = { onSelectGroup(null) },
+                    onToggleExpand = {},
+                    onCreateChild = {},
                     onRename = {},
                     onDelete = {}
                 )
             }
-            items(snapshot.groups, key = { it.id }) { group ->
-                val isRoot = snapshot.isRootGroup(group.id)
-                val depth = (snapshot.groupDepth(group.id) - if (snapshot.rootGroupId != null) 0 else 0)
-                    .coerceIn(0, 3)
+            items(visibleNodes, key = { it.group.id }) { node ->
+                val group = node.group
+                val expanded = group.id !in collapsedGroupIds
                 GroupRow(
                     title = group.title.ifBlank { "(未命名分组)" },
                     count = snapshot.entriesInGroup(group.id).size,
-                    depth = depth,
+                    depth = node.depth.coerceAtMost(4),
+                    hasChildren = node.hasChildren,
+                    expanded = expanded,
                     selected = selectedGroupId == group.id,
-                    editable = !isRoot,
+                    editable = true,
                     onClick = { onSelectGroup(group.id) },
+                    onToggleExpand = {
+                        collapsedGroupIds = if (expanded) {
+                            collapsedGroupIds + group.id
+                        } else {
+                            collapsedGroupIds - group.id
+                        }
+                    },
+                    onCreateChild = {
+                        newGroupName = ""
+                        newGroupParentId = group.id
+                        collapsedGroupIds = collapsedGroupIds - group.id
+                        creatingGroup = true
+                    },
                     onRename = {
                         renamingGroup = group
                         renameText = group.title
@@ -1245,29 +1389,50 @@ private fun GroupRow(
     title: String,
     count: Int,
     depth: Int,
+    hasChildren: Boolean,
+    expanded: Boolean,
     selected: Boolean,
     editable: Boolean,
     onClick: () -> Unit,
+    onToggleExpand: () -> Unit,
+    onCreateChild: () -> Unit,
     onRename: () -> Unit,
     onDelete: () -> Unit
 ) {
+    var menuOpen by remember { mutableStateOf(false) }
+
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 8.dp, vertical = 2.dp)
+            .padding(horizontal = 8.dp, vertical = 1.5.dp)
             .clip(RoundedCornerShape(8.dp))
             .background(if (selected) MijianColors.AccentSoft else Color.Transparent)
             .clickable(onClick = onClick)
-            .padding(start = (10 + depth * 12).dp, end = 8.dp, top = 7.dp, bottom = 7.dp),
+            .padding(start = (6 + depth * 12).dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
+        if (hasChildren) {
+            IconButton(
+                onClick = onToggleExpand,
+                modifier = Modifier.size(20.dp)
+            ) {
+                Icon(
+                    if (expanded) MijianIcons.ExpandMore else MijianIcons.ChevronRight,
+                    contentDescription = if (expanded) "收起子分组" else "展开子分组",
+                    tint = MijianColors.TextSecondary,
+                    modifier = Modifier.size(14.dp)
+                )
+            }
+        } else {
+            Spacer(Modifier.width(20.dp))
+        }
         Icon(
             MijianIcons.Folder,
             contentDescription = null,
             tint = if (selected) MijianColors.Accent else MijianColors.TextSecondary,
             modifier = Modifier.size(15.dp)
         )
-        Spacer(Modifier.width(8.dp))
+        Spacer(Modifier.width(7.dp))
         Text(
             title,
             fontSize = 13.sp,
@@ -1277,29 +1442,54 @@ private fun GroupRow(
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f)
         )
-        if (selected && editable) {
-            IconButton(onClick = onRename, modifier = Modifier.size(22.dp)) {
-                Icon(
-                    MijianIcons.Edit,
-                    contentDescription = "重命名分组",
-                    tint = MijianColors.Accent,
-                    modifier = Modifier.size(13.dp)
-                )
-            }
-            IconButton(onClick = onDelete, modifier = Modifier.size(22.dp)) {
-                Icon(
-                    MijianIcons.Delete,
-                    contentDescription = "删除分组",
-                    tint = MijianColors.Danger,
-                    modifier = Modifier.size(13.dp)
-                )
+        Text(
+            count.toString(),
+            fontSize = 11.sp,
+            color = if (selected) MijianColors.Accent else MijianColors.TextSecondary
+        )
+        if (editable) {
+            Spacer(Modifier.width(2.dp))
+            Box {
+                IconButton(
+                    onClick = { menuOpen = true },
+                    modifier = Modifier.size(22.dp)
+                ) {
+                    Icon(
+                        MijianIcons.MoreVert,
+                        contentDescription = "分组操作",
+                        tint = if (selected) MijianColors.Accent else MijianColors.TextSecondary,
+                        modifier = Modifier.size(14.dp)
+                    )
+                }
+                DropdownMenu(
+                    expanded = menuOpen,
+                    onDismissRequest = { menuOpen = false }
+                ) {
+                    DropdownMenuItem(
+                        text = { Text("新建子分组", fontSize = 12.5.sp) },
+                        onClick = {
+                            menuOpen = false
+                            onCreateChild()
+                        }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("重命名", fontSize = 12.5.sp) },
+                        onClick = {
+                            menuOpen = false
+                            onRename()
+                        }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("删除分组", fontSize = 12.5.sp, color = MijianColors.Danger) },
+                        onClick = {
+                            menuOpen = false
+                            onDelete()
+                        }
+                    )
+                }
             }
         } else {
-            Text(
-                count.toString(),
-                fontSize = 11.sp,
-                color = MijianColors.TextSecondary
-            )
+            Spacer(Modifier.width(4.dp))
         }
     }
 }
@@ -1307,6 +1497,7 @@ private fun GroupRow(
 @Composable
 private fun EntryListPane(
     entries: List<EntryItem>,
+    snapshot: VaultSnapshot,
     selectedId: String?,
     query: String,
     sortOrder: EntrySortOrder,
@@ -1314,9 +1505,20 @@ private fun EntryListPane(
     onQueryChange: (String) -> Unit,
     onSortOrderChange: (EntrySortOrder) -> Unit,
     onSelect: (String) -> Unit,
-    onCreate: () -> Unit
+    onCreate: () -> Unit,
+    onMoveEntries: (List<String>, String?) -> Unit
 ) {
     var sortMenuOpen by remember { mutableStateOf(false) }
+    var batchMode by remember { mutableStateOf(false) }
+    var checkedIds by remember { mutableStateOf(setOf<String>()) }
+    var moveMenuOpen by remember { mutableStateOf(false) }
+
+    val visibleIds = remember(entries) { entries.map { it.id }.toSet() }
+    LaunchedEffect(visibleIds) {
+        if (checkedIds.isNotEmpty()) {
+            checkedIds = checkedIds.intersect(visibleIds)
+        }
+    }
 
     Column(
         Modifier.width(312.dp).fillMaxHeight().background(MijianColors.Surface)
@@ -1351,52 +1553,146 @@ private fun EntryListPane(
             }
         }
 
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                "${entries.size} 项",
-                fontSize = 11.sp,
-                color = MijianColors.TextSecondary
-            )
-            Spacer(Modifier.weight(1f))
-            Box {
-                Row(
+        if (batchMode) {
+            val allChecked = entries.isNotEmpty() && checkedIds.size == entries.size
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(MijianColors.AccentSoft)
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    "已选 ${checkedIds.size} 项",
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = MijianColors.Accent
+                )
+                Spacer(Modifier.weight(1f))
+                Text(
+                    if (allChecked) "全不选" else "全选",
+                    fontSize = 11.5.sp,
+                    color = MijianColors.Accent,
                     modifier = Modifier
                         .clip(RoundedCornerShape(6.dp))
-                        .clickable { sortMenuOpen = true }
-                        .padding(horizontal = 6.dp, vertical = 3.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Icon(
-                        MijianIcons.Sort,
-                        contentDescription = "排序方式",
-                        tint = MijianColors.TextSecondary,
-                        modifier = Modifier.size(13.dp)
+                        .clickable(enabled = entries.isNotEmpty()) {
+                            checkedIds = if (allChecked) emptySet() else visibleIds
+                        }
+                        .padding(horizontal = 6.dp, vertical = 3.dp)
+                )
+                Spacer(Modifier.width(4.dp))
+                Box {
+                    Text(
+                        "移至分组",
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = if (checkedIds.isNotEmpty()) MijianColors.Accent else MijianColors.TextSecondary,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .clickable(enabled = checkedIds.isNotEmpty()) { moveMenuOpen = true }
+                            .padding(horizontal = 6.dp, vertical = 3.dp)
                     )
-                    Spacer(Modifier.width(4.dp))
-                    Text(sortOrder.label, fontSize = 11.sp, color = MijianColors.TextSecondary)
-                }
-                DropdownMenu(
-                    expanded = sortMenuOpen,
-                    onDismissRequest = { sortMenuOpen = false }
-                ) {
-                    EntrySortOrder.entries.forEach { order ->
-                        DropdownMenuItem(
-                            text = {
-                                Text(
-                                    order.label,
-                                    fontSize = 12.5.sp,
-                                    color = if (order == sortOrder) MijianColors.Accent else MijianColors.TextPrimary,
-                                    fontWeight = if (order == sortOrder) FontWeight.Medium else FontWeight.Normal
-                                )
-                            },
-                            onClick = {
-                                onSortOrderChange(order)
-                                sortMenuOpen = false
+                    MoveGroupDropdownMenu(
+                        expanded = moveMenuOpen,
+                        snapshot = snapshot,
+                        currentGroupId = null,
+                        showCurrentTag = false,
+                        onDismiss = { moveMenuOpen = false },
+                        onSelectGroup = { targetGroupId ->
+                            val ids = checkedIds.toList()
+                            moveMenuOpen = false
+                            batchMode = false
+                            checkedIds = emptySet()
+                            if (ids.isNotEmpty()) {
+                                onMoveEntries(ids, targetGroupId)
                             }
+                        }
+                    )
+                }
+                Spacer(Modifier.width(4.dp))
+                Text(
+                    "完成",
+                    fontSize = 11.5.sp,
+                    color = MijianColors.TextSecondary,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .clickable {
+                            batchMode = false
+                            checkedIds = emptySet()
+                        }
+                        .padding(horizontal = 6.dp, vertical = 3.dp)
+                )
+            }
+        } else {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    "${entries.size} 项",
+                    fontSize = 11.sp,
+                    color = MijianColors.TextSecondary
+                )
+                Spacer(Modifier.weight(1f))
+                if (entries.isNotEmpty()) {
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .clickable {
+                                batchMode = true
+                                checkedIds = emptySet()
+                            }
+                            .padding(horizontal = 6.dp, vertical = 3.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            MijianIcons.Checklist,
+                            contentDescription = "批量整理",
+                            tint = MijianColors.TextSecondary,
+                            modifier = Modifier.size(13.dp)
                         )
+                        Spacer(Modifier.width(4.dp))
+                        Text("整理", fontSize = 11.sp, color = MijianColors.TextSecondary)
+                    }
+                    Spacer(Modifier.width(4.dp))
+                }
+                Box {
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .clickable { sortMenuOpen = true }
+                            .padding(horizontal = 6.dp, vertical = 3.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            MijianIcons.Sort,
+                            contentDescription = "排序方式",
+                            tint = MijianColors.TextSecondary,
+                            modifier = Modifier.size(13.dp)
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text(sortOrder.label, fontSize = 11.sp, color = MijianColors.TextSecondary)
+                    }
+                    DropdownMenu(
+                        expanded = sortMenuOpen,
+                        onDismissRequest = { sortMenuOpen = false }
+                    ) {
+                        EntrySortOrder.entries.forEach { order ->
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        order.label,
+                                        fontSize = 12.5.sp,
+                                        color = if (order == sortOrder) MijianColors.Accent else MijianColors.TextPrimary,
+                                        fontWeight = if (order == sortOrder) FontWeight.Medium else FontWeight.Normal
+                                    )
+                                },
+                                onClick = {
+                                    onSortOrderChange(order)
+                                    sortMenuOpen = false
+                                }
+                            )
+                        }
                     }
                 }
             }
@@ -1426,11 +1722,20 @@ private fun EntryListPane(
 
         LazyColumn(Modifier.fillMaxSize().padding(horizontal = 6.dp, vertical = 6.dp)) {
             items(entries, key = { it.id }) { entry ->
+                val isChecked = entry.id in checkedIds
                 EntryRow(
                     entry = entry,
-                    selected = entry.id == selectedId,
+                    selected = if (batchMode) isChecked else entry.id == selectedId,
+                    batchMode = batchMode,
+                    checked = isChecked,
                     customIcons = customIcons,
-                    onClick = { onSelect(entry.id) }
+                    onClick = {
+                        if (batchMode) {
+                            checkedIds = if (isChecked) checkedIds - entry.id else checkedIds + entry.id
+                        } else {
+                            onSelect(entry.id)
+                        }
+                    }
                 )
             }
         }
@@ -1441,6 +1746,8 @@ private fun EntryListPane(
 private fun EntryRow(
     entry: EntryItem,
     selected: Boolean,
+    batchMode: Boolean = false,
+    checked: Boolean = false,
     customIcons: Map<String, ByteArray>,
     onClick: () -> Unit
 ) {
@@ -1454,6 +1761,14 @@ private fun EntryRow(
             .padding(horizontal = 10.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
+        if (batchMode) {
+            Checkbox(
+                checked = checked,
+                onCheckedChange = { onClick() },
+                modifier = Modifier.size(22.dp)
+            )
+            Spacer(Modifier.width(8.dp))
+        }
         EntryBadge(
             entry = entry,
             background = if (selected) MijianColors.Surface else MijianColors.IconTile,
@@ -1569,6 +1884,7 @@ private fun DetailPane(
     clipboard: ClipboardService,
     modifier: Modifier,
     onEdit: (EntryItem) -> Unit,
+    onMoveToGroup: (EntryItem, String?) -> Unit,
     onDelete: (EntryItem) -> Unit
 ) {
     if (entry == null) {
@@ -1589,6 +1905,8 @@ private fun DetailPane(
 
     var password by remember(entry.id, entry.lastModificationTimeMillis) { mutableStateOf<String?>(null) }
     var confirmDelete by remember(entry.id) { mutableStateOf(false) }
+    var moveMenuOpen by remember(entry.id) { mutableStateOf(false) }
+    var footerMoveMenuOpen by remember(entry.id) { mutableStateOf(false) }
     var copiedHint by remember(entry.id) { mutableStateOf<String?>(null) }
     var totp by remember(entry.id) { mutableStateOf<TotpCode?>(null) }
     var extraFields by remember(entry.id, entry.lastModificationTimeMillis) {
@@ -1676,6 +1994,28 @@ private fun DetailPane(
                         Text("已过期", fontSize = 11.sp, color = MijianColors.Danger)
                     }
                 }
+            }
+            Box {
+                IconAction(MijianIcons.DriveFileMove, "移至分组", MijianColors.TextSecondary) {
+                    moveMenuOpen = true
+                }
+                MoveGroupDropdownMenu(
+                    expanded = moveMenuOpen,
+                    snapshot = snapshot,
+                    currentGroupId = entry.groupId,
+                    showCurrentTag = true,
+                    onDismiss = { moveMenuOpen = false },
+                    onSelectGroup = { targetGroupId ->
+                        moveMenuOpen = false
+                        val currentGroupId = entry.groupId
+                        val alreadyThere = (targetGroupId == null && (currentGroupId == null || snapshot.isRootGroup(currentGroupId))) ||
+                            (targetGroupId != null && currentGroupId == targetGroupId)
+                        if (!alreadyThere) {
+                            onMoveToGroup(entry, targetGroupId)
+                            copiedHint = "已移至「${groupTitle(snapshot, targetGroupId)}」"
+                        }
+                    }
+                )
             }
             IconAction(MijianIcons.Edit, "编辑", MijianColors.TextSecondary) { onEdit(entry) }
             IconAction(MijianIcons.Delete, "删除", MijianColors.Danger) { confirmDelete = true }
@@ -1962,16 +2302,50 @@ private fun DetailPane(
         }
 
         Spacer(Modifier.height(14.dp))
-        Text(
-            buildString {
-                append("分组：${groupTitle(snapshot, entry.groupId)}")
-                if (entry.lastModificationTimeMillis > 0L) {
-                    append("  ·  最后修改：${formatTimestamp(entry.lastModificationTimeMillis)}")
-                }
-            },
-            fontSize = 11.sp,
-            color = MijianColors.TextSecondary
-        )
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                "分组：${groupTitle(snapshot, entry.groupId)}",
+                fontSize = 11.sp,
+                color = MijianColors.TextSecondary
+            )
+            Spacer(Modifier.width(6.dp))
+            Box {
+                Text(
+                    "更换",
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = MijianColors.Accent,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(4.dp))
+                        .clickable { footerMoveMenuOpen = true }
+                        .padding(horizontal = 4.dp, vertical = 1.dp)
+                )
+                MoveGroupDropdownMenu(
+                    expanded = footerMoveMenuOpen,
+                    snapshot = snapshot,
+                    currentGroupId = entry.groupId,
+                    showCurrentTag = true,
+                    onDismiss = { footerMoveMenuOpen = false },
+                    onSelectGroup = { targetGroupId ->
+                        footerMoveMenuOpen = false
+                        val currentGroupId = entry.groupId
+                        val alreadyThere = (targetGroupId == null && (currentGroupId == null || snapshot.isRootGroup(currentGroupId))) ||
+                            (targetGroupId != null && currentGroupId == targetGroupId)
+                        if (!alreadyThere) {
+                            onMoveToGroup(entry, targetGroupId)
+                            copiedHint = "已移至「${groupTitle(snapshot, targetGroupId)}」"
+                        }
+                    }
+                )
+            }
+            if (entry.lastModificationTimeMillis > 0L) {
+                Text(
+                    "  ·  最后修改：${formatTimestamp(entry.lastModificationTimeMillis)}",
+                    fontSize = 11.sp,
+                    color = MijianColors.TextSecondary
+                )
+            }
+        }
         Spacer(Modifier.height(20.dp))
     }
 }
@@ -2408,16 +2782,16 @@ private fun EntryFormScreen(
                                         groupMenuOpen = false
                                     }
                                 )
-                                snapshot.groups.forEach { group ->
+                                snapshot.orderedTreeGroups().forEach { node ->
                                     DropdownMenuItem(
                                         text = {
                                             Text(
-                                                group.title.ifBlank { "(未命名分组)" },
+                                                indentedGroupLabel(node),
                                                 fontSize = 13.sp
                                             )
                                         },
                                         onClick = {
-                                            groupId = group.id
+                                            groupId = node.group.id
                                             groupMenuOpen = false
                                         }
                                     )
@@ -2632,8 +3006,57 @@ private fun GeneratorOptionRow(
     }
 }
 
+@Composable
+private fun MoveGroupDropdownMenu(
+    expanded: Boolean,
+    snapshot: VaultSnapshot,
+    currentGroupId: String?,
+    showCurrentTag: Boolean,
+    onDismiss: () -> Unit,
+    onSelectGroup: (String?) -> Unit
+) {
+    val orderedNodes = remember(snapshot) { snapshot.orderedTreeGroups() }
+    val inRoot = currentGroupId == null || snapshot.isRootGroup(currentGroupId)
+    DropdownMenu(
+        expanded = expanded,
+        onDismissRequest = onDismiss
+    ) {
+        DropdownMenuItem(
+            text = {
+                Text(
+                    if (showCurrentTag && inRoot) "根分组（当前）" else "根分组",
+                    fontSize = 12.5.sp,
+                    color = if (showCurrentTag && inRoot) MijianColors.Accent else MijianColors.TextPrimary,
+                    fontWeight = if (showCurrentTag && inRoot) FontWeight.Medium else FontWeight.Normal
+                )
+            },
+            onClick = { onSelectGroup(null) }
+        )
+        orderedNodes.forEach { node ->
+            val isCurrent = showCurrentTag && currentGroupId == node.group.id
+            DropdownMenuItem(
+                text = {
+                    Text(
+                        indentedGroupLabel(node) + if (isCurrent) "（当前）" else "",
+                        fontSize = 12.5.sp,
+                        color = if (isCurrent) MijianColors.Accent else MijianColors.TextPrimary,
+                        fontWeight = if (isCurrent) FontWeight.Medium else FontWeight.Normal
+                    )
+                },
+                onClick = { onSelectGroup(node.group.id) }
+            )
+        }
+    }
+}
+
+private fun indentedGroupLabel(node: GroupTreeNode): String {
+    val indent = "  ".repeat(node.depth.coerceAtMost(4))
+    val prefix = if (node.depth > 0) "└ " else ""
+    return "$indent$prefix${node.group.title.ifBlank { "(未命名分组)" }}"
+}
+
 private fun groupTitle(snapshot: VaultSnapshot, groupId: String?): String =
-    if (groupId == null) {
+    if (groupId == null || snapshot.isRootGroup(groupId)) {
         "根分组"
     } else {
         snapshot.groupById(groupId)?.title?.ifBlank { "(未命名分组)" } ?: "根分组"

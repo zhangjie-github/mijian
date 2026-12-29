@@ -342,6 +342,12 @@ class KdbxVaultEngine(
     override fun deleteGroup(
         session: VaultSession,
         groupId: String
+    ): GroupMutation = deleteGroup(session, groupId, moveEntriesToParent = false)
+
+    override fun deleteGroup(
+        session: VaultSession,
+        groupId: String,
+        moveEntriesToParent: Boolean
     ): GroupMutation {
         val database = session.asKdbx().database
         val group = database.findGroup(groupId)
@@ -351,6 +357,39 @@ class KdbxVaultEngine(
         }
         val parent = group.parent
             ?: throw IllegalStateException("分组不属于任何父分组")
+
+        val snapshotItem = group.toItem()
+
+        if (moveEntriesToParent) {
+            val directEntries = group.getChildEntries().toList()
+            val directChildren = group.getChildGroups().toList()
+
+            directEntries.forEach { entry ->
+                database.removeEntryFrom(entry, group)
+                database.addEntryTo(entry, parent)
+                entry.touch(modified = true, touchParents = false)
+            }
+            directChildren.forEach { child ->
+                database.removeGroupFrom(child, group)
+                database.addGroupTo(child, parent)
+                child.touch(modified = true, touchParents = false)
+            }
+            database.removeGroupFrom(group, parent)
+            parent.touch(modified = true, touchParents = true)
+
+            return GroupMutation(snapshotItem) {
+                database.addGroupTo(group, parent)
+                directChildren.forEach { child ->
+                    database.removeGroupFrom(child, parent)
+                    database.addGroupTo(child, group)
+                }
+                directEntries.forEach { entry ->
+                    database.removeEntryFrom(entry, parent)
+                    database.addEntryTo(entry, group)
+                }
+                parent.touch(modified = true, touchParents = true)
+            }
+        }
 
         val groupPairs = mutableListOf<Pair<Group, Group>>()
         val entryPairs = mutableListOf<Pair<Entry, Group>>()
@@ -365,7 +404,6 @@ class KdbxVaultEngine(
         }
         collect(group, parent)
 
-        val snapshotItem = group.toItem()
         entryPairs.forEach { (entry, entryParent) ->
             database.removeEntryFrom(entry, entryParent)
         }
@@ -382,6 +420,42 @@ class KdbxVaultEngine(
                 database.addEntryTo(entry, entryParent)
             }
             parent.touch(modified = true, touchParents = true)
+        }
+    }
+
+    override fun moveEntries(
+        session: VaultSession,
+        entryIds: List<String>,
+        targetGroupId: String?
+    ): GroupMutation {
+        val database = session.asKdbx().database
+        val targetGroup = targetGroupId
+            ?.let { database.findGroup(it) ?: throw IllegalStateException("目标分组不存在") }
+            ?: database.rootGroup
+            ?: throw IllegalStateException("数据库根分组不可用")
+
+        val moved = mutableListOf<Pair<Entry, Group>>()
+        entryIds.distinct().forEach { entryId ->
+            val entry = database.findEntry(entryId) ?: return@forEach
+            val oldParent = entry.parent ?: return@forEach
+            if (oldParent.nodeId == targetGroup.nodeId) return@forEach
+            database.removeEntryFrom(entry, oldParent)
+            database.addEntryTo(entry, targetGroup)
+            entry.touch(modified = true, touchParents = false)
+            oldParent.touch(modified = true, touchParents = false)
+            moved += entry to oldParent
+        }
+        if (moved.isNotEmpty()) {
+            targetGroup.touch(modified = true, touchParents = true)
+        }
+
+        return GroupMutation(targetGroup.toItem()) {
+            moved.forEach { (entry, oldParent) ->
+                database.removeEntryFrom(entry, targetGroup)
+                database.addEntryTo(entry, oldParent)
+                oldParent.touch(modified = true, touchParents = false)
+            }
+            targetGroup.touch(modified = true, touchParents = true)
         }
     }
 

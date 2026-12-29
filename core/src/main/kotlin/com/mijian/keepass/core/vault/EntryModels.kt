@@ -1,6 +1,8 @@
 package com.mijian.keepass.core.vault
 
 import com.mijian.keepass.core.passkey.PasskeyMeta
+import java.text.Collator
+import java.util.Locale
 
 object KeepassIcons {
     const val STANDARD_COUNT = 69
@@ -15,6 +17,12 @@ data class GroupItem(
     val standardIconId: Int,
     val customIconId: String?,
     val tags: List<String>
+)
+
+data class GroupTreeNode(
+    val group: GroupItem,
+    val depth: Int,
+    val hasChildren: Boolean
 )
 
 /**
@@ -97,6 +105,55 @@ data class VaultSnapshot(
 
     fun nonRootGroups(): List<GroupItem> =
         if (rootGroupId != null) groups.filter { it.id != rootGroupId } else groups
+
+    /**
+     * 按父子层级 DFS + 同级拼音/字母序输出分组树（不包含与「全部条目」重复的根分组）。
+     */
+    fun orderedTreeGroups(locale: Locale = Locale.CHINA): List<GroupTreeNode> {
+        val collator = Collator.getInstance(locale)
+        val nonRoot = nonRootGroups()
+        val idSet = nonRoot.map { it.id }.toHashSet()
+        val childrenByParent = nonRoot.groupBy { group ->
+            val p = group.parentId
+            if (p != null && p in idSet) p else null
+        }
+
+        val result = ArrayList<GroupTreeNode>(nonRoot.size)
+        val visited = HashSet<String>(nonRoot.size)
+
+        fun sortSiblings(list: List<GroupItem>): List<GroupItem> =
+            list.sortedWith { a, b ->
+                collator.compare(a.title, b.title).takeIf { it != 0 } ?: a.id.compareTo(b.id)
+            }
+
+        fun visit(parentId: String?, depth: Int) {
+            val siblings = sortSiblings(childrenByParent[parentId].orEmpty())
+            for (group in siblings) {
+                if (!visited.add(group.id)) continue
+                val kids = childrenByParent[group.id].orEmpty()
+                result += GroupTreeNode(
+                    group = group,
+                    depth = depth,
+                    hasChildren = kids.isNotEmpty()
+                )
+                if (kids.isNotEmpty()) {
+                    visit(group.id, depth + 1)
+                }
+            }
+        }
+
+        visit(null, 0)
+        return result
+    }
+
+    fun childGroupsOf(parentId: String, locale: Locale = Locale.CHINA): List<GroupItem> {
+        val collator = Collator.getInstance(locale)
+        return nonRootGroups()
+            .filter { it.parentId == parentId }
+            .sortedWith { a, b ->
+                collator.compare(a.title, b.title).takeIf { it != 0 } ?: a.id.compareTo(b.id)
+            }
+    }
 
     /**
      * Nesting depth relative to the root group (root = 0, top-level = 1, ...).

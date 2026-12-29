@@ -25,7 +25,15 @@ interface VaultRepository {
 
     suspend fun renameGroup(groupId: String, newTitle: String): GroupItem
 
-    suspend fun deleteGroup(groupId: String)
+    suspend fun deleteGroup(
+        groupId: String,
+        moveEntriesToParent: Boolean = false
+    )
+
+    suspend fun moveEntries(
+        entryIds: List<String>,
+        targetGroupId: String?
+    )
 
     /**
      * Reads a password on demand; the caller must wipe the returned buffer.

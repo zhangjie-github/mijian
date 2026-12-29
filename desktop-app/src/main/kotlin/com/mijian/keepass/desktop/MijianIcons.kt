@@ -252,6 +252,38 @@ object MijianIcons {
         )
     }
 
+    val MoreVert: ImageVector by lazy {
+        icon(
+            "MoreVert",
+            "M12 8c1.1 0 2-.9 2-2s-.9-2-2-2-2 .9-2 2 .9 2 2 2zm0 2c-1.1 0-2 .9-2 2s.9 2 " +
+                "2 2 2-.9 2-2-.9-2-2-2zm0 6c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2z"
+        )
+    }
+
+    val ExpandMore: ImageVector by lazy {
+        icon("ExpandMore", "M16.59 8.59L12 13.17 7.41 8.59 6 10l6 6 6-6z")
+    }
+
+    val ChevronRight: ImageVector by lazy {
+        icon("ChevronRight", "M10 6L8.59 7.41 13.17 12l-4.58 4.59L10 18l6-6z")
+    }
+
+    val DriveFileMove: ImageVector by lazy {
+        icon(
+            "DriveFileMove",
+            "M20 6h-8l-2-2H4c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1" +
+                "-.9-2-2-2zm-6 12v-3h-4v-4h4V8l5 5-5 5z"
+        )
+    }
+
+    val Checklist: ImageVector by lazy {
+        icon(
+            "Checklist",
+            "M22 7h-9v2h9V7zm0 8h-9v2h9v-2zM5.54 11L2 7.46l1.41-1.41 2.12 2.12 4.24-4.24 " +
+                "1.41 1.41L5.54 11zm0 8L2 15.46l1.41-1.41 2.12 2.12 4.24-4.24 1.41 1.41L5.54 19z"
+        )
+    }
+
     private fun icon(name: String, pathData: String): ImageVector =
         ImageVector.Builder(
             name = name,
