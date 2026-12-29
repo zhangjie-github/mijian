@@ -52,8 +52,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toComposeImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -426,15 +429,31 @@ private fun AppMark(size: Int) {
     Box(
         modifier = Modifier
             .size(size.dp)
-            .clip(RoundedCornerShape((size * 0.28f).dp))
-            .background(MijianColors.Accent),
+            .clip(RoundedCornerShape((size * 0.225f).dp))
+            .background(
+                Brush.linearGradient(
+                    colors = listOf(
+                        Color(0xFF3B82F6),
+                        Color(0xFF5A5FF0),
+                        Color(0xFF7C4DFF)
+                    )
+                )
+            )
+            .drawBehind {
+                drawRect(
+                    brush = Brush.radialGradient(
+                        colors = listOf(Color.White.copy(alpha = 0.17f), Color.Transparent),
+                        center = Offset(this.size.width * 0.22f, this.size.height * 0.16f),
+                        radius = this.size.maxDimension * 0.72f
+                    )
+                )
+            },
         contentAlignment = Alignment.Center
     ) {
-        Icon(
-            MijianIcons.Lock,
-            contentDescription = null,
-            tint = Color.White,
-            modifier = Modifier.size((size * 0.52f).dp)
+        Image(
+            imageVector = MijianIcons.LogoForeground,
+            contentDescription = "密鉴",
+            modifier = Modifier.size(size.dp)
         )
     }
 }

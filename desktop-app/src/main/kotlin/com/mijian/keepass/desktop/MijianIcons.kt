@@ -1,9 +1,12 @@
 package com.mijian.keepass.desktop
 
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.PathFillType
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.addPathNodes
+import androidx.compose.ui.graphics.vector.group
 import androidx.compose.ui.unit.dp
 
 /**
@@ -282,6 +285,56 @@ object MijianIcons {
             "M22 7h-9v2h9V7zm0 8h-9v2h9v-2zM5.54 11L2 7.46l1.41-1.41 2.12 2.12 4.24-4.24 " +
                 "1.41 1.41L5.54 11zm0 8L2 15.46l1.41-1.41 2.12 2.12 4.24-4.24 1.41 1.41L5.54 19z"
         )
+    }
+
+    /**
+     * 密鉴双端统一品牌标志前景（盾牌与钥匙融合负空间），与 Android Adaptive Icon 和应用内 Logo 完全同源。
+     */
+    val LogoForeground: ImageVector by lazy {
+        val nodes = addPathNodes(
+            "M54,26 C55.5,26 57,26.35 58.35,26.9 L72.5,32.5 C75.2,33.6 77,36.2 77,39.2 " +
+                "L77,52.8 C77,66.5 68,76.6 56.45,81.4 C54.9,82.05 53.1,82.05 51.55,81.4 " +
+                "C40,76.6 31,66.5 31,52.8 L31,39.2 C31,36.2 32.8,33.6 35.5,32.5 " +
+                "L49.65,26.9 C51,26.35 52.5,26 54,26 Z " +
+                "M50.35,53.17 A8.4,8.4 0 1,1 55.65,53.17 L55.65,58 L60.7,58 " +
+                "A1.9,1.9 0 0,1 60.7,61.8 L55.65,61.8 L55.65,64.4 L58.9,64.4 " +
+                "A1.9,1.9 0 0,1 58.9,68.2 L55.65,68.2 L55.65,68.55 " +
+                "A2.65,2.65 0 0,1 50.35,68.55 Z " +
+                "M53,41.6 A3.6,3.6 0 1,0 53,48.8 A3.6,3.6 0 1,0 53,41.6 Z"
+        )
+        ImageVector.Builder(
+            name = "MijianLogoForeground",
+            defaultWidth = 74.dp,
+            defaultHeight = 74.dp,
+            viewportWidth = 74f,
+            viewportHeight = 74f
+        ).apply {
+            group(translationX = -17f, translationY = -17f) {
+                group(translationY = 1.6f) {
+                    addPath(
+                        pathData = nodes,
+                        pathFillType = PathFillType.EvenOdd,
+                        fill = SolidColor(Color(0x30161A52))
+                    )
+                }
+                addPath(
+                    pathData = nodes,
+                    pathFillType = PathFillType.EvenOdd,
+                    fill = Brush.verticalGradient(
+                        colors = listOf(Color.White, Color(0xFFEDF1FF)),
+                        startY = 26f,
+                        endY = 82f
+                    )
+                )
+                group(clipPathData = addPathNodes("M54,24H84V86H54Z")) {
+                    addPath(
+                        pathData = nodes,
+                        pathFillType = PathFillType.EvenOdd,
+                        fill = SolidColor(Color(0x143745B8))
+                    )
+                }
+            }
+        }.build()
     }
 
     private fun icon(name: String, pathData: String): ImageVector =

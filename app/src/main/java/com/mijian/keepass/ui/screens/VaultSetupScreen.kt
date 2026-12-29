@@ -64,6 +64,7 @@ import androidx.compose.ui.unit.sp
 import com.mijian.keepass.AppViewModel
 import com.mijian.keepass.ui.components.IconCircleButton
 import com.mijian.keepass.ui.components.MijianCard
+import com.mijian.keepass.ui.components.MijianLogoMark
 import com.mijian.keepass.ui.components.StatChip
 import com.mijian.keepass.ui.theme.BrandGradient
 import com.mijian.keepass.ui.theme.BrandGradientBlue
@@ -187,20 +188,7 @@ private fun SetupTopBar(onBack: (() -> Unit)?) {
             )
             Spacer(Modifier.width(12.dp))
         } else {
-            Box(
-                modifier = Modifier
-                    .size(42.dp)
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(Brush.linearGradient(BrandGradient)),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Key,
-                    contentDescription = null,
-                    tint = Color.White,
-                    modifier = Modifier.size(22.dp)
-                )
-            }
+            MijianLogoMark(size = 44.dp)
             Spacer(Modifier.width(12.dp))
         }
         Column {

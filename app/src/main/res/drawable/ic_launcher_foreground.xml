@@ -1,16 +1,43 @@
 <?xml version="1.0" encoding="utf-8"?>
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
     android:width="108dp"
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <group
-        android:scaleX="2.1"
-        android:scaleY="2.1"
-        android:translateX="28.8"
-        android:translateY="28.8">
+    <!-- Subtle elevation shadow under the shield -->
+    <group android:translateY="1.6">
         <path
-            android:fillColor="#FFFFFFFF"
-            android:pathData="M12.65,10C11.83,7.67 9.61,6 7,6A6,6 0 0,0 1,12A6,6 0 0,0 7,18C9.61,18 11.83,16.33 12.65,14H17V18H21V14H23V10H12.65ZM7,15A3,3 0 1,1 7,9A3,3 0 0,1 7,15Z" />
+            android:fillColor="#30161A52"
+            android:fillType="evenOdd"
+            android:pathData="M54,26 C55.5,26 57,26.35 58.35,26.9 L72.5,32.5 C75.2,33.6 77,36.2 77,39.2 L77,52.8 C77,66.5 68,76.6 56.45,81.4 C54.9,82.05 53.1,82.05 51.55,81.4 C40,76.6 31,66.5 31,52.8 L31,39.2 C31,36.2 32.8,33.6 35.5,32.5 L49.65,26.9 C51,26.35 52.5,26 54,26 Z M50.35,53.17 A8.4,8.4 0 1,1 55.65,53.17 L55.65,58 L60.7,58 A1.9,1.9 0 0,1 60.7,61.8 L55.65,61.8 L55.65,64.4 L58.9,64.4 A1.9,1.9 0 0,1 58.9,68.2 L55.65,68.2 L55.65,68.55 A2.65,2.65 0 0,1 50.35,68.55 Z M53,41.6 A3.6,3.6 0 1,0 53,48.8 A3.6,3.6 0 1,0 53,41.6 Z" />
+    </group>
+    <!-- Luminous white shield with integrated key negative-space cutout -->
+    <path
+        android:fillType="evenOdd"
+        android:pathData="M54,26 C55.5,26 57,26.35 58.35,26.9 L72.5,32.5 C75.2,33.6 77,36.2 77,39.2 L77,52.8 C77,66.5 68,76.6 56.45,81.4 C54.9,82.05 53.1,82.05 51.55,81.4 C40,76.6 31,66.5 31,52.8 L31,39.2 C31,36.2 32.8,33.6 35.5,32.5 L49.65,26.9 C51,26.35 52.5,26 54,26 Z M50.35,53.17 A8.4,8.4 0 1,1 55.65,53.17 L55.65,58 L60.7,58 A1.9,1.9 0 0,1 60.7,61.8 L55.65,61.8 L55.65,64.4 L58.9,64.4 A1.9,1.9 0 0,1 58.9,68.2 L55.65,68.2 L55.65,68.55 A2.65,2.65 0 0,1 50.35,68.55 Z M53,41.6 A3.6,3.6 0 1,0 53,48.8 A3.6,3.6 0 1,0 53,41.6 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:endX="54"
+                android:endY="82"
+                android:startX="54"
+                android:startY="26"
+                android:type="linear">
+                <item
+                    android:color="#FFFFFFFF"
+                    android:offset="0.0" />
+                <item
+                    android:color="#FFEDF1FF"
+                    android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <!-- Subtle crystalline right-half facet -->
+    <group>
+        <clip-path android:pathData="M54,24H84V86H54Z" />
+        <path
+            android:fillColor="#143745B8"
+            android:fillType="evenOdd"
+            android:pathData="M54,26 C55.5,26 57,26.35 58.35,26.9 L72.5,32.5 C75.2,33.6 77,36.2 77,39.2 L77,52.8 C77,66.5 68,76.6 56.45,81.4 C54.9,82.05 53.1,82.05 51.55,81.4 C40,76.6 31,66.5 31,52.8 L31,39.2 C31,36.2 32.8,33.6 35.5,32.5 L49.65,26.9 C51,26.35 52.5,26 54,26 Z M50.35,53.17 A8.4,8.4 0 1,1 55.65,53.17 L55.65,58 L60.7,58 A1.9,1.9 0 0,1 60.7,61.8 L55.65,61.8 L55.65,64.4 L58.9,64.4 A1.9,1.9 0 0,1 58.9,68.2 L55.65,68.2 L55.65,68.55 A2.65,2.65 0 0,1 50.35,68.55 Z M53,41.6 A3.6,3.6 0 1,0 53,48.8 A3.6,3.6 0 1,0 53,41.6 Z" />
     </group>
 </vector>

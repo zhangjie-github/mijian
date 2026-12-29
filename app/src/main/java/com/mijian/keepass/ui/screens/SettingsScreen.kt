@@ -80,6 +80,7 @@ import com.mijian.keepass.platform.android.BiometricCredentialStore
 import com.mijian.keepass.platform.android.BiometricUnlockHelper
 import com.mijian.keepass.ui.components.MainBottomBar
 import com.mijian.keepass.ui.components.MijianCard
+import com.mijian.keepass.ui.components.MijianLogoMark
 import com.mijian.keepass.ui.components.SectionHeader
 import com.mijian.keepass.ui.components.WebDavProviderSelector
 import com.mijian.keepass.ui.theme.backgroundBrush
@@ -770,6 +771,8 @@ fun SettingsScreen(
                 Spacer(Modifier.height(10.dp))
                 MijianCard(contentPadding = 18.dp) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
+                        MijianLogoMark(size = 42.dp)
+                        Spacer(Modifier.width(12.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Text(text = "密鉴", style = MaterialTheme.typography.titleMedium)
                             Spacer(Modifier.height(3.dp))

@@ -45,10 +45,16 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.PathFillType
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.vector.addPathNodes
+import androidx.compose.ui.graphics.vector.group
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -441,5 +447,94 @@ fun StatChip(text: String, icon: ImageVector? = null) {
             Spacer(Modifier.width(5.dp))
         }
         Text(text = text, color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+    }
+}
+
+private const val MIJIAN_LOGO_PATH_DATA =
+    "M54,26 C55.5,26 57,26.35 58.35,26.9 L72.5,32.5 C75.2,33.6 77,36.2 77,39.2 " +
+        "L77,52.8 C77,66.5 68,76.6 56.45,81.4 C54.9,82.05 53.1,82.05 51.55,81.4 " +
+        "C40,76.6 31,66.5 31,52.8 L31,39.2 C31,36.2 32.8,33.6 35.5,32.5 " +
+        "L49.65,26.9 C51,26.35 52.5,26 54,26 Z " +
+        "M50.35,53.17 A8.4,8.4 0 1,1 55.65,53.17 L55.65,58 L60.7,58 " +
+        "A1.9,1.9 0 0,1 60.7,61.8 L55.65,61.8 L55.65,64.4 L58.9,64.4 " +
+        "A1.9,1.9 0 0,1 58.9,68.2 L55.65,68.2 L55.65,68.55 " +
+        "A2.65,2.65 0 0,1 50.35,68.55 Z " +
+        "M53,41.6 A3.6,3.6 0 1,0 53,48.8 A3.6,3.6 0 1,0 53,41.6 Z"
+
+private val MijianLogoForegroundVector: ImageVector by lazy {
+    val nodes = addPathNodes(MIJIAN_LOGO_PATH_DATA)
+    ImageVector.Builder(
+        name = "MijianLogoForeground",
+        defaultWidth = 74.dp,
+        defaultHeight = 74.dp,
+        viewportWidth = 74f,
+        viewportHeight = 74f
+    ).apply {
+        group(translationX = -17f, translationY = -17f) {
+            group(translationY = 1.6f) {
+                addPath(
+                    pathData = nodes,
+                    pathFillType = PathFillType.EvenOdd,
+                    fill = SolidColor(Color(0x30161A52))
+                )
+            }
+            addPath(
+                pathData = nodes,
+                pathFillType = PathFillType.EvenOdd,
+                fill = Brush.verticalGradient(
+                    colors = listOf(Color.White, Color(0xFFEDF1FF)),
+                    startY = 26f,
+                    endY = 82f
+                )
+            )
+            group(clipPathData = addPathNodes("M54,24H84V86H54Z")) {
+                addPath(
+                    pathData = nodes,
+                    pathFillType = PathFillType.EvenOdd,
+                    fill = SolidColor(Color(0x143745B8))
+                )
+            }
+        }
+    }.build()
+}
+
+/**
+ * 密鉴双端统一品牌 Logo（蓝紫渐变底 + 盾牌与钥匙融合负空间标志）。
+ * 几何参数与 Android Adaptive Icon 及桌面端图标保持完全一致。
+ */
+@Composable
+fun MijianLogoMark(
+    size: Dp,
+    modifier: Modifier = Modifier
+) {
+    Box(
+        modifier = modifier
+            .size(size)
+            .clip(RoundedCornerShape(size * 0.225f))
+            .background(
+                Brush.linearGradient(
+                    colors = listOf(
+                        Color(0xFF3B82F6),
+                        Color(0xFF5A5FF0),
+                        Color(0xFF7C4DFF)
+                    )
+                )
+            )
+            .drawBehind {
+                drawRect(
+                    brush = Brush.radialGradient(
+                        colors = listOf(Color.White.copy(alpha = 0.17f), Color.Transparent),
+                        center = Offset(this.size.width * 0.22f, this.size.height * 0.16f),
+                        radius = this.size.maxDimension * 0.72f
+                    )
+                )
+            },
+        contentAlignment = Alignment.Center
+    ) {
+        Image(
+            imageVector = MijianLogoForegroundVector,
+            contentDescription = "密鉴",
+            modifier = Modifier.size(size)
+        )
     }
 }

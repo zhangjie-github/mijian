@@ -76,9 +76,9 @@ import com.mijian.keepass.platform.android.BiometricCredentialStore
 import com.mijian.keepass.platform.android.BiometricDecryptPrep
 import com.mijian.keepass.platform.android.BiometricUnlockHelper
 import com.mijian.keepass.platform.android.DatabaseRecord
-import com.mijian.keepass.ui.components.EntryAvatar
 import com.mijian.keepass.ui.components.GradientButton
 import com.mijian.keepass.ui.components.IconCircleButton
+import com.mijian.keepass.ui.components.MijianLogoMark
 import com.mijian.keepass.ui.theme.backgroundBrush
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -346,7 +346,7 @@ fun UnlockContent(
             }
 
             Spacer(Modifier.height(52.dp))
-            EntryAvatar(title = record.name, size = 84.dp, corner = 26.dp)
+            MijianLogoMark(size = 80.dp)
             Spacer(Modifier.height(22.dp))
             Text(
                 text = record.name,
