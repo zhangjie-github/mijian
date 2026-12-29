@@ -30,7 +30,7 @@ fun restoreRemote(
     val remote = recents.lastRemote() ?: return null
     val connection = settings.load() ?: return null
     if (connection.password.isBlank()) return null
-    if (connection.serverUrl.trim() != remote.serverUrl.trim()) return null
+    if (connection.serverUrl.trim().trimEnd('/') != remote.serverUrl.trim().trimEnd('/')) return null
     if (connection.username != remote.username) return null
 
     val config = WebDavConfig(

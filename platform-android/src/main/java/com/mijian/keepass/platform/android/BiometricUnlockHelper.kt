@@ -7,13 +7,33 @@ import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
 import javax.crypto.Cipher
 
+enum class BiometricAvailability {
+    STRONG_AVAILABLE,
+    WEAK_ONLY,
+    NOT_ENROLLED,
+    UNAVAILABLE
+}
+
 object BiometricUnlockHelper {
 
-    fun isAvailable(context: Context): Boolean {
-        return BiometricManager.from(context)
-            .canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_STRONG) ==
-            BiometricManager.BIOMETRIC_SUCCESS
+    fun checkAvailability(context: Context): BiometricAvailability {
+        val manager = BiometricManager.from(context)
+        val strong = manager.canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_STRONG)
+        if (strong == BiometricManager.BIOMETRIC_SUCCESS) {
+            return BiometricAvailability.STRONG_AVAILABLE
+        }
+        if (strong == BiometricManager.BIOMETRIC_ERROR_NONE_ENROLLED) {
+            return BiometricAvailability.NOT_ENROLLED
+        }
+        val weak = manager.canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_WEAK)
+        if (weak == BiometricManager.BIOMETRIC_SUCCESS) {
+            return BiometricAvailability.WEAK_ONLY
+        }
+        return BiometricAvailability.UNAVAILABLE
     }
+
+    fun isAvailable(context: Context): Boolean =
+        checkAvailability(context) == BiometricAvailability.STRONG_AVAILABLE
 
     fun authenticate(
         activity: FragmentActivity,

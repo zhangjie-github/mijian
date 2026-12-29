@@ -157,4 +157,63 @@ class FieldPreservationTest {
         )
         reopened.lock()
     }
+
+    @Test
+    fun `passkey custom fields survive an entry edit with custom field changes`(): Unit = runBlocking {
+        val file = copyFixture("kdbx4-argon2id.kdbx")
+        val repository = open(file, "cache-1")
+
+        val target = entries(session(repository).database).first()
+        val entryId = target.nodeId.id.toString()
+        target.putExtraField(
+            com.kunzisoft.keepass.database.element.Field(
+                "KPEX_PASSKEY_PRIVATE_KEY_PEM",
+                com.kunzisoft.keepass.database.element.security.ProtectedString(true, "PEM-DATA")
+            )
+        )
+        target.putExtraField(
+            com.kunzisoft.keepass.database.element.Field(
+                "KPEX_PASSKEY_CREDENTIAL_ID",
+                com.kunzisoft.keepass.database.element.security.ProtectedString(true, "CRED-123")
+            )
+        )
+        target.putExtraField(
+            com.kunzisoft.keepass.database.element.Field(
+                "KPEX_PASSKEY_RELYING_PARTY",
+                com.kunzisoft.keepass.database.element.security.ProtectedString(false, "example.com")
+            )
+        )
+
+        val password = "x".toCharArray()
+        try {
+            repository.updateEntry(
+                entryId,
+                EntryDraft(
+                    groupId = null,
+                    title = "PASSKEY-EDITED",
+                    username = target.username,
+                    password = password,
+                    url = target.url,
+                    notes = target.notes,
+                    standardIconId = null,
+                    extraFields = listOf(
+                        com.mijian.keepass.core.vault.FieldDraft("CustomNote", "hello", false)
+                    )
+                )
+            )
+        } finally {
+            password.fill('\u0000')
+        }
+        repository.lock()
+
+        val reopened = open(file, "cache-2")
+        val after = entries(session(reopened).database)
+            .firstOrNull { it.title == "PASSKEY-EDITED" }
+        assertNotNull(after)
+        assertEquals("PEM-DATA", after!!.fieldValue("KPEX_PASSKEY_PRIVATE_KEY_PEM"))
+        assertEquals("CRED-123", after.fieldValue("KPEX_PASSKEY_CREDENTIAL_ID"))
+        assertEquals("example.com", after.fieldValue("KPEX_PASSKEY_RELYING_PARTY"))
+        assertEquals("hello", after.fieldValue("CustomNote"))
+        reopened.lock()
+    }
 }

@@ -1,5 +1,6 @@
-<?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">密鉴</string>
     <string name="autofill_service_name">密鉴 自动填充</string>
+    <string name="credential_provider_name">密鉴 通行密钥与密码</string>
+    <string name="credential_provider_subtitle">使用本地加密 KDBX 密码库提供通行密钥与密码</string>
 </resources>

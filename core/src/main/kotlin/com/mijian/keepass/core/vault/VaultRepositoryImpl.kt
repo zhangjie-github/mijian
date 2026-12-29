@@ -1,5 +1,7 @@
 package com.mijian.keepass.core.vault
 
+import com.mijian.keepass.core.passkey.PasskeyMeta
+import com.mijian.keepass.core.passkey.PasskeyRecord
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -125,6 +127,46 @@ class VaultRepositoryImpl(
     override suspend fun readTotp(entryId: String): TotpCode? = mutex.withLock {
         val session = current ?: throw IllegalStateException("数据库尚未解锁")
         engine.readTotp(session, entryId)
+    }
+
+    override suspend fun readPasskey(entryId: String): PasskeyRecord? = mutex.withLock {
+        val session = current ?: throw IllegalStateException("数据库尚未解锁")
+        engine.readPasskey(session, entryId)
+    }
+
+    override suspend fun savePasskey(
+        entryId: String?,
+        title: String,
+        url: String,
+        passkey: PasskeyMeta,
+        privateKeyPem: CharArray
+    ): EntryItem {
+        return try {
+            mutex.withLock {
+                val session = current ?: throw IllegalStateException("数据库尚未解锁")
+                val expectedGeneration = generation
+                val mutation = engine.savePasskey(
+                    session = session,
+                    entryId = entryId,
+                    title = title,
+                    url = url,
+                    passkey = passkey,
+                    privateKeyPem = privateKeyPem
+                )
+                try {
+                    engine.save(session, SaveOptions()) {
+                        generation == expectedGeneration && current === session
+                    }
+                    mutation.commit()
+                } catch (error: Exception) {
+                    runCatching { mutation.rollback() }
+                    throw error
+                }
+                mutation.item ?: throw IllegalStateException("保存通行密钥未返回条目")
+            }
+        } finally {
+            privateKeyPem.fill('\u0000')
+        }
     }
 
     private suspend fun mutateEntry(

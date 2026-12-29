@@ -1,5 +1,8 @@
 package com.mijian.keepass.core.vault
 
+import com.mijian.keepass.core.passkey.PasskeyMeta
+import com.mijian.keepass.core.passkey.PasskeyRecord
+
 /**
  * Identifies a KDBX database independently of the platform that stores it.
  */
@@ -107,6 +110,25 @@ interface VaultEngine {
      * Computes the current TOTP/HOTP code on demand without exposing the OTP secret.
      */
     fun readTotp(session: VaultSession, entryId: String): TotpCode?
+
+    /**
+     * Reads a Passkey (including protected private key PEM) on demand.
+     * Caller MUST invoke [PasskeyRecord.close] immediately after signing.
+     */
+    fun readPasskey(session: VaultSession, entryId: String): PasskeyRecord? = null
+
+    /**
+     * Saves a Passkey into [entryId] (attaching `KPEX_PASSKEY_*` attributes) or creates
+     * a new entry when [entryId] is null.
+     */
+    fun savePasskey(
+        session: VaultSession,
+        entryId: String?,
+        title: String,
+        url: String,
+        passkey: PasskeyMeta,
+        privateKeyPem: CharArray
+    ): EntryMutation = throw UnsupportedOperationException("当前引擎不支持保存通行密钥")
 
     /**
      * @param beforeCommit Checked immediately before the new file replaces the old

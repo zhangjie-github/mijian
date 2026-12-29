@@ -87,7 +87,7 @@ import com.mijian.keepass.core.vault.TotpCode
 import com.mijian.keepass.core.vault.UnlockCredential
 import com.mijian.keepass.core.vault.VaultRepositoryImpl
 import com.mijian.keepass.core.vault.VaultSnapshot
-import com.mijian.keepass.core.vault.matches
+import com.mijian.keepass.core.vault.searchFuzzy
 import com.mijian.keepass.core.vault.sortedByOrder
 import com.mijian.keepass.core.webdav.SyncBaseline
 import com.mijian.keepass.core.webdav.SyncDirection
@@ -677,8 +677,7 @@ private fun VaultScreen(
 
     val entries = remember(snapshot, selectedGroupId, searchQuery, sortOrder) {
         snapshot.entriesInGroup(selectedGroupId)
-            .filter { it.matches(searchQuery) }
-            .sortedByOrder(sortOrder)
+            .searchFuzzy(searchQuery, fallbackOrder = sortOrder)
     }
     val selected = entries.firstOrNull { it.id == selectedEntryId }
 
@@ -1329,7 +1328,7 @@ private fun EntryListPane(
             OutlinedTextField(
                 value = query,
                 onValueChange = onQueryChange,
-                placeholder = { Text("搜索", fontSize = 13.sp) },
+                placeholder = { Text("搜索标题、拼音或账号", fontSize = 13.sp) },
                 leadingIcon = {
                     Icon(
                         MijianIcons.Search,

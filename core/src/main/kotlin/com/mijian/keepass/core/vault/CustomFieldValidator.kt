@@ -18,7 +18,8 @@ object CustomFieldValidator {
             key.startsWith("totp") ||
             key.startsWith("hmacotp") ||
             key.startsWith("timeotp") ||
-            key.startsWith("kp2a_url")
+            key.startsWith("kp2a_url") ||
+            key.startsWith("kpex_passkey_")
     }
 
     fun isStandard(name: String): Boolean =

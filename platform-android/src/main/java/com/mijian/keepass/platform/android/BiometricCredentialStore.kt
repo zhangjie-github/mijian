@@ -3,6 +3,7 @@ package com.mijian.keepass.platform.android
 import android.content.Context
 import android.os.Build
 import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyPermanentlyInvalidatedException
 import android.security.keystore.KeyProperties
 import android.util.Base64
 import java.io.ByteArrayInputStream
@@ -26,6 +27,13 @@ data class StoredUnlockCredential(
     }
 }
 
+sealed interface BiometricDecryptPrep {
+    data class Ready(val cipher: Cipher) : BiometricDecryptPrep
+    /** 系统新增/删除生物特征导致 Keystore 密钥永久失效（已自动清理旧凭据）。 */
+    data object KeyInvalidated : BiometricDecryptPrep
+    data object Unavailable : BiometricDecryptPrep
+}
+
 /**
  * 保存受指纹保护的解锁凭据。
  *
@@ -45,13 +53,35 @@ class BiometricCredentialStore(context: Context) {
         }
     }
 
-    fun prepareDecrypt(recordId: String): Cipher? {
-        val payload = readPayload(recordId) ?: return null
-        if (payload.size <= IV_SIZE) return null
-        val key = getExistingKey(recordId) ?: return null
+    fun prepareDecrypt(recordId: String): Cipher? =
+        (prepareDecryptResult(recordId) as? BiometricDecryptPrep.Ready)?.cipher
+
+    /**
+     * 准备生物识别解密用 Cipher，并区分「系统指纹变更导致密钥失效」与一般不可用场景。
+     * 密钥永久失效时自动清除旧凭据，避免反复报错。
+     */
+    fun prepareDecryptResult(recordId: String): BiometricDecryptPrep {
+        val payload = readPayload(recordId) ?: return BiometricDecryptPrep.Unavailable
+        if (payload.size <= IV_SIZE) {
+            remove(recordId)
+            return BiometricDecryptPrep.Unavailable
+        }
+        val key = getExistingKey(recordId) ?: run {
+            remove(recordId)
+            return BiometricDecryptPrep.KeyInvalidated
+        }
         val iv = payload.copyOfRange(0, IV_SIZE)
-        return Cipher.getInstance(TRANSFORMATION).apply {
-            init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, iv))
+        return try {
+            val cipher = Cipher.getInstance(TRANSFORMATION).apply {
+                init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, iv))
+            }
+            BiometricDecryptPrep.Ready(cipher)
+        } catch (_: KeyPermanentlyInvalidatedException) {
+            remove(recordId)
+            BiometricDecryptPrep.KeyInvalidated
+        } catch (_: Exception) {
+            remove(recordId)
+            BiometricDecryptPrep.Unavailable
         }
     }
 

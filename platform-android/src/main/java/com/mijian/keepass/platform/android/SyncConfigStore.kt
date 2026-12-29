@@ -24,8 +24,8 @@ class SyncConfigStore(context: Context) {
     fun save(databaseId: String, config: WebDavConfig) {
         val previous = load(databaseId)
         val endpointChanged = previous != null &&
-            (previous.serverUrl.trim() != config.serverUrl.trim() ||
-                previous.remotePath.trim() != config.remotePath.trim())
+            (previous.serverUrl.trim().trimEnd('/') != config.serverUrl.trim().trimEnd('/') ||
+                previous.remotePath.trim().trim('/') != config.remotePath.trim().trim('/'))
         prefs.edit()
             .putString("server_$databaseId", config.serverUrl.trim())
             .putString("path_$databaseId", config.remotePath.trim())

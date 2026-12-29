@@ -119,4 +119,26 @@ class KdbxVaultEngineTest {
         assertEquals(before.size.toLong(), file.length(), "file size must not change")
         assertTrue(before.contentEquals(file.readBytes()), "file content must not change")
     }
+
+    @Test
+    fun `creates a new kdbx4 database that unlocks and persists entries`(): Unit = runBlocking {
+        val engine = engine()
+        val file = tempDir.resolve("brand-new.kdbx").toFile()
+
+        engine.createDatabase(
+            targetFile = file,
+            databaseName = "密鉴测试库",
+            credential = UnlockCredential("master-pass-123".toCharArray())
+        )
+        assertTrue(file.isFile && file.length() > 0, "new database file must be written")
+
+        val session = engine.unlock(
+            refFor(file),
+            UnlockCredential("master-pass-123".toCharArray())
+        )
+        val snap = engine.snapshot(session)
+        assertNotNull(snap.rootGroupId)
+        assertEquals("密鉴测试库", snap.groupById(snap.rootGroupId!!)?.title)
+        engine.lock(session)
+    }
 }

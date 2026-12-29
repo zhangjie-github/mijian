@@ -69,10 +69,12 @@ import com.mijian.keepass.AppViewModel
 import com.mijian.keepass.core.webdav.RemoteEntry
 import com.mijian.keepass.core.webdav.WebDavClient
 import com.mijian.keepass.core.webdav.WebDavConfig
+import com.mijian.keepass.core.webdav.WebDavProvider
 import com.mijian.keepass.ui.components.EmptyState
 import com.mijian.keepass.ui.components.GradientButton
 import com.mijian.keepass.ui.components.IconCircleButton
 import com.mijian.keepass.ui.components.MijianCard
+import com.mijian.keepass.ui.components.WebDavProviderSelector
 import com.mijian.keepass.ui.theme.BrandGradientBlue
 import com.mijian.keepass.ui.theme.backgroundBrush
 import com.mijian.keepass.util.Formats
@@ -89,10 +91,15 @@ fun WebDavOpenScreen(
     val client = remember { WebDavClient() }
     val lastConnection = remember { viewModel.lastWebDavConnection() }
 
-    var serverUrl by remember { mutableStateOf(lastConnection?.serverUrl.orEmpty()) }
+    var provider by remember { mutableStateOf(WebDavProvider.fromServerUrl(lastConnection?.serverUrl)) }
+    var customServerUrl by remember {
+        mutableStateOf(WebDavProvider.initialCustomUrl(lastConnection?.serverUrl))
+    }
     var username by remember { mutableStateOf(lastConnection?.username.orEmpty()) }
     var password by remember { mutableStateOf(lastConnection?.password.orEmpty()) }
     var showPassword by remember { mutableStateOf(false) }
+
+    val effectiveServerUrl = provider.resolveServerUrl(customServerUrl)
 
     var connected by remember { mutableStateOf(false) }
     var currentPath by remember { mutableStateOf("") }
@@ -102,9 +109,15 @@ fun WebDavOpenScreen(
 
     fun loadDirectory(path: String) {
         if (listing) return
-        val server = serverUrl.trim().trimEnd('/')
-        if (!server.startsWith("http://") && !server.startsWith("https://")) {
-            listError = "请填写 http:// 或 https:// 开头的 WebDAV 地址"
+        val server = effectiveServerUrl.trim()
+        if (!server.startsWith("http://", ignoreCase = true) &&
+            !server.startsWith("https://", ignoreCase = true)
+        ) {
+            listError = "请填写 https:// 开头的 WebDAV 地址"
+            return
+        }
+        if (isDisallowedCleartextUrl(server)) {
+            listError = "出于安全考虑，已默认禁止明文 HTTP 传输，请改用 https:// 地址"
             return
         }
         listing = true
@@ -189,13 +202,18 @@ fun WebDavOpenScreen(
 
         if (!connected) {
             ConnectionForm(
-                serverUrl = serverUrl,
+                provider = provider,
+                customServerUrl = customServerUrl,
                 username = username,
                 password = password,
                 showPassword = showPassword,
                 listing = listing,
                 error = listError ?: viewModel.webDavError,
-                onServerChange = { serverUrl = it },
+                onProviderChange = {
+                    provider = it
+                    listError = null
+                },
+                onCustomServerChange = { customServerUrl = it },
                 onUsernameChange = { username = it },
                 onPasswordChange = { password = it },
                 onTogglePassword = { showPassword = !showPassword },
@@ -207,7 +225,8 @@ fun WebDavOpenScreen(
             )
         } else {
             ConnectedContent(
-                serverUrl = serverUrl,
+                provider = provider,
+                serverUrl = effectiveServerUrl,
                 username = username,
                 currentPath = currentPath,
                 entries = entries,
@@ -216,7 +235,7 @@ fun WebDavOpenScreen(
                 busy = viewModel.webDavBusy,
                 onNavigate = ::loadDirectory,
                 onOpenFile = { entry ->
-                    payloadConfig(serverUrl, username, password, entry.path)?.let {
+                    payloadConfig(effectiveServerUrl, username, password, entry.path)?.let {
                         viewModel.openWebDavDatabase(it)
                     }
                 },
@@ -238,13 +257,15 @@ fun WebDavOpenScreen(
 
 @Composable
 private fun ConnectionForm(
-    serverUrl: String,
+    provider: WebDavProvider,
+    customServerUrl: String,
     username: String,
     password: String,
     showPassword: Boolean,
     listing: Boolean,
     error: String?,
-    onServerChange: (String) -> Unit,
+    onProviderChange: (WebDavProvider) -> Unit,
+    onCustomServerChange: (String) -> Unit,
     onUsernameChange: (String) -> Unit,
     onPasswordChange: (String) -> Unit,
     onTogglePassword: () -> Unit,
@@ -295,18 +316,34 @@ private fun ConnectionForm(
 
         Spacer(Modifier.height(16.dp))
         MijianCard(contentPadding = 18.dp) {
-            WebDavTextField(
-                label = "服务器地址",
-                value = serverUrl,
-                placeholder = "https://dav.jianguoyun.com/dav/",
-                onValueChange = onServerChange,
-                keyboardType = KeyboardType.Uri
+            WebDavProviderSelector(
+                selected = provider,
+                onSelect = onProviderChange,
+                enabled = !listing
             )
+            if (provider == WebDavProvider.CUSTOM) {
+                Spacer(Modifier.height(10.dp))
+                WebDavTextField(
+                    label = "服务器地址",
+                    value = customServerUrl,
+                    placeholder = "https://example.com/dav/",
+                    onValueChange = onCustomServerChange,
+                    keyboardType = KeyboardType.Uri
+                )
+                if (isDisallowedCleartextUrl(customServerUrl)) {
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = "安全提示：已默认禁用明文 HTTP 连接，请使用 https:// 保障传输安全。",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+            }
             Spacer(Modifier.height(10.dp))
             WebDavTextField(
                 label = "用户名",
                 value = username,
-                placeholder = "WebDAV 账号",
+                placeholder = if (provider == WebDavProvider.JIANGUOYUN) "坚果云注册邮箱" else "WebDAV 账号",
                 onValueChange = onUsernameChange,
                 keyboardType = KeyboardType.Text
             )
@@ -314,7 +351,7 @@ private fun ConnectionForm(
             WebDavTextField(
                 label = "密码 / 应用密码",
                 value = password,
-                placeholder = "WebDAV 密码",
+                placeholder = if (provider == WebDavProvider.JIANGUOYUN) "坚果云应用密码" else "WebDAV 密码",
                 onValueChange = onPasswordChange,
                 keyboardType = KeyboardType.Password,
                 visualTransformation = if (showPassword) VisualTransformation.None
@@ -359,6 +396,7 @@ private fun ConnectionForm(
 
 @Composable
 private fun ConnectedContent(
+    provider: WebDavProvider,
     serverUrl: String,
     username: String,
     currentPath: String,
@@ -395,7 +433,11 @@ private fun ConnectedContent(
                 Spacer(Modifier.width(12.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = Formats.hostOf(serverUrl) ?: serverUrl,
+                        text = if (provider == WebDavProvider.JIANGUOYUN) {
+                            provider.displayName
+                        } else {
+                            Formats.hostOf(serverUrl) ?: serverUrl
+                        },
                         style = MaterialTheme.typography.titleSmall,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
@@ -669,13 +711,20 @@ private fun WebDavTextField(
     )
 }
 
+private fun isDisallowedCleartextUrl(serverUrl: String): Boolean {
+    val trimmed = serverUrl.trim().lowercase()
+    if (!trimmed.startsWith("http://")) return false
+    val host = trimmed.removePrefix("http://").substringBefore('/').substringBefore(':')
+    return host != "localhost" && host != "127.0.0.1"
+}
+
 private fun payloadConfig(
     serverUrl: String,
     username: String,
     password: String,
     path: String
 ): WebDavConfig? {
-    val server = serverUrl.trim().trimEnd('/')
+    val server = serverUrl.trim()
     if (server.isBlank() || path.isBlank()) return null
     return WebDavConfig(server, path, username.trim(), password)
 }

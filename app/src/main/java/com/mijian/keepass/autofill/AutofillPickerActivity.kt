@@ -51,11 +51,13 @@ import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.lifecycleScope
 import com.mijian.keepass.core.vault.EntryItem
 import com.mijian.keepass.core.vault.VaultSnapshot
-import com.mijian.keepass.core.vault.matches
+import com.mijian.keepass.core.vault.searchFuzzy
 import com.mijian.keepass.core.vault.sortedByOrder
 import com.mijian.keepass.platform.android.AndroidVaultSession
+import com.mijian.keepass.platform.android.AppPreferences
 import com.mijian.keepass.platform.android.DatabaseRecord
 import com.mijian.keepass.platform.android.DatabaseStore
+import com.mijian.keepass.platform.android.applyScreenSecurity
 import com.mijian.keepass.ui.components.EmptyState
 import com.mijian.keepass.ui.components.EntryIcon
 import com.mijian.keepass.ui.components.IconCircleButton
@@ -82,6 +84,7 @@ class AutofillPickerActivity : FragmentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        applyScreenSecurity(AppPreferences(this).blockScreenshots)
         enableEdgeToEdge()
 
         val extras = intent.getBundleExtra(EXTRA_BUNDLE)
@@ -128,7 +131,7 @@ class AutofillPickerActivity : FragmentActivity() {
                         onClose = { finish() }
                     )
                 } else {
-                    val record = remember { DatabaseStore(this).lastOpenedRecord() }
+                    val record = remember { DatabaseStore(this).currentVault() }
                     if (record == null) {
                         NoDatabasePane(onClose = { finish() })
                     } else {
@@ -138,6 +141,7 @@ class AutofillPickerActivity : FragmentActivity() {
                             error = unlockError,
                             onBack = { finish() },
                             closeIcon = true,
+                            autoTriggerBiometric = true,
                             onUnlock = { password, keyFile -> unlock(record, password, keyFile) }
                         )
                     }
@@ -221,8 +225,8 @@ private fun PickerPane(
     }
     var query by remember { mutableStateOf("") }
     val source = if (matchedEntries.isNotEmpty()) matchedEntries else allEntries
-    val visible = remember(source, query) {
-        if (query.isBlank()) source else source.filter { it.matches(query) }
+    val visible = remember(source, allEntries, query) {
+        if (query.isBlank()) source else allEntries.searchFuzzy(query)
     }
 
     Column(
@@ -277,7 +281,7 @@ private fun PickerPane(
             value = query,
             onValueChange = { query = it },
             modifier = Modifier.fillMaxWidth(),
-            placeholder = { Text("搜索条目") },
+            placeholder = { Text("搜索条目（支持模糊与拼音）") },
             leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
             singleLine = true,
             shape = RoundedCornerShape(16.dp),
@@ -375,8 +379,8 @@ private fun NoDatabasePane(onClose: () -> Unit) {
         Spacer(Modifier.weight(1f))
         EmptyState(
             icon = Icons.Rounded.Search,
-            title = "还没有数据库",
-            message = "请先打开密鉴，导入一个 .kdbx 数据库后再回来使用自动填充。"
+            title = "尚未设置密码库",
+            message = "请先打开密鉴设置你的密码库，再回来使用自动填充。"
         )
         Spacer(Modifier.weight(1f))
     }

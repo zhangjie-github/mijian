@@ -80,6 +80,33 @@ class WebDavClientTest {
     }
 
     @Test
+    fun `lists and downloads non-ascii paths with spaces and literal plus signs`() {
+        val chineseDir = root.resolve("中文 目录")
+        Files.createDirectories(chineseDir)
+        Files.writeString(chineseDir.resolve("my+vault 备份.kdbx"), "kdbx-utf8-plus")
+
+        val client = WebDavClient()
+        val rootEntries = client.list(WebDavConfig("http://127.0.0.1:$port", "", "", ""))
+        val dirEntry = rootEntries.firstOrNull { it.isDirectory && it.name == "中文 目录" }
+        assertTrue(dirEntry != null, "expected Chinese directory with space, got ${rootEntries.map { it.name }}")
+
+        val subEntries = client.list(WebDavConfig("http://127.0.0.1:$port", dirEntry!!.path, "", ""))
+        val fileEntry = subEntries.firstOrNull { !it.isDirectory && it.name == "my+vault 备份.kdbx" }
+        assertTrue(fileEntry != null, "expected file with literal '+', got ${subEntries.map { it.name }}")
+
+        val target = Files.createTempFile("downloaded-utf8", ".kdbx").toFile()
+        try {
+            client.download(
+                WebDavConfig("http://127.0.0.1:$port", fileEntry!!.path, "", ""),
+                target
+            )
+            assertEquals("kdbx-utf8-plus", target.readText())
+        } finally {
+            target.delete()
+        }
+    }
+
+    @Test
     fun `reports a missing directory as an error`() {
         val client = WebDavClient()
         var failed = false
@@ -92,7 +119,8 @@ class WebDavClientTest {
     }
 
     private fun handle(exchange: HttpExchange) {
-        val path = exchange.requestURI.path
+        val rawPath = exchange.requestURI.rawPath
+        val path = WebDavClient().percentDecodeUtf8(rawPath)
         val target = root.resolve(path.trimStart('/'))
 
         when (exchange.requestMethod) {
@@ -103,14 +131,14 @@ class WebDavClientTest {
                     return
                 }
                 val items = StringBuilder()
-                items.append(itemXml(path, target.fileName?.toString() ?: "/", true, 0))
+                items.append(itemXml(encodePath(path), target.fileName?.toString() ?: "/", true, 0))
                 Files.list(target).use { stream ->
                     stream.sorted().forEach { child ->
                         val name = child.fileName.toString()
                         val isDirectory = Files.isDirectory(child)
                         val size = if (isDirectory) 0L else Files.size(child)
                         val base = if (path.endsWith("/")) path else "$path/"
-                        val href = base + name + if (isDirectory) "/" else ""
+                        val href = encodePath(base + name + if (isDirectory) "/" else "")
                         items.append(itemXml(href, name, isDirectory, size))
                     }
                 }
@@ -154,6 +182,21 @@ class WebDavClientTest {
 <D:getcontentlength>$size</D:getcontentlength>
 </D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat>
 </D:response>"""
+    }
+
+    private fun encodePath(path: String): String {
+        val bytes = path.toByteArray(Charsets.UTF_8)
+        val out = StringBuilder(bytes.size)
+        for (b in bytes) {
+            val v = b.toInt() and 0xFF
+            val ch = v.toChar()
+            if ((ch in 'a'..'z') || (ch in 'A'..'Z') || (ch in '0'..'9') || ch in "/-_.~+") {
+                out.append(ch)
+            } else {
+                out.append(String.format("%%%02X", v))
+            }
+        }
+        return out.toString()
     }
 
     private fun escapeXml(value: String): String = value

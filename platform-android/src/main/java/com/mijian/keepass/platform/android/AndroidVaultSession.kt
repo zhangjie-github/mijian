@@ -1,6 +1,8 @@
 package com.mijian.keepass.platform.android
 
 import android.content.Context
+import com.mijian.keepass.core.passkey.PasskeyMeta
+import com.mijian.keepass.core.passkey.PasskeyRecord
 import com.mijian.keepass.core.vault.DatabaseRef
 import com.mijian.keepass.core.vault.EntryDraft
 import com.mijian.keepass.core.vault.EntryItem
@@ -29,14 +31,32 @@ object AndroidVaultSession {
 
     private lateinit var appContext: Context
 
+    private val engine: KdbxVaultEngine by lazy {
+        KdbxVaultEngine(File(appContext.cacheDir, "binary_cache"))
+    }
+
     private val repository: VaultRepositoryImpl by lazy {
-        VaultRepositoryImpl(
-            KdbxVaultEngine(File(appContext.cacheDir, "binary_cache"))
-        )
+        VaultRepositoryImpl(engine)
     }
 
     fun initialize(context: Context) {
         appContext = context.applicationContext
+    }
+
+    suspend fun createDatabase(
+        targetFile: File,
+        databaseName: String,
+        password: CharArray,
+        keyFileData: ByteArray? = null
+    ) = withContext(Dispatchers.IO) {
+        if (!::appContext.isInitialized) {
+            throw IllegalStateException("AndroidVaultSession 未初始化")
+        }
+        engine.createDatabase(
+            targetFile = targetFile,
+            databaseName = databaseName,
+            credential = UnlockCredential(password, keyFileData)
+        )
     }
 
     val state: StateFlow<VaultState>?
@@ -132,6 +152,20 @@ object AndroidVaultSession {
 
     suspend fun readTotp(entryId: String): TotpCode? = withContext(Dispatchers.IO) {
         requireRepository().readTotp(entryId)
+    }
+
+    suspend fun readPasskey(entryId: String): PasskeyRecord? = withContext(Dispatchers.IO) {
+        requireRepository().readPasskey(entryId)
+    }
+
+    suspend fun savePasskey(
+        entryId: String?,
+        title: String,
+        url: String,
+        passkey: PasskeyMeta,
+        privateKeyPem: CharArray
+    ): EntryItem = withContext(Dispatchers.IO) {
+        requireRepository().savePasskey(entryId, title, url, passkey, privateKeyPem)
     }
 
     private fun requireRepository(): VaultRepositoryImpl =

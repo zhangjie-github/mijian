@@ -1,8 +1,8 @@
 package com.mijian.keepass.ui.screens
 
+import android.content.Context
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import android.content.Context
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -33,6 +33,7 @@ import androidx.compose.material.icons.rounded.Fingerprint
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LockOpen
+import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material.icons.rounded.UploadFile
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
@@ -46,6 +47,7 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -59,25 +61,28 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.fragment.app.FragmentActivity
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.mijian.keepass.AppViewModel
+import com.mijian.keepass.platform.android.BiometricAvailability
 import com.mijian.keepass.platform.android.BiometricCredentialStore
+import com.mijian.keepass.platform.android.BiometricDecryptPrep
 import com.mijian.keepass.platform.android.BiometricUnlockHelper
 import com.mijian.keepass.platform.android.DatabaseRecord
 import com.mijian.keepass.ui.components.EntryAvatar
 import com.mijian.keepass.ui.components.GradientButton
 import com.mijian.keepass.ui.components.IconCircleButton
-import com.mijian.keepass.ui.theme.BrandGradient
 import com.mijian.keepass.ui.theme.backgroundBrush
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -85,13 +90,19 @@ import kotlinx.coroutines.withContext
 fun UnlockScreen(
     viewModel: AppViewModel,
     record: DatabaseRecord,
-    onBack: () -> Unit
+    autoTriggerBiometric: Boolean,
+    biometricTriggerEpoch: Int = 0,
+    onSwitchVault: () -> Unit
 ) {
     UnlockContent(
         record = record,
         unlocking = viewModel.unlocking,
         error = viewModel.unlockError,
-        onBack = onBack,
+        onBack = null,
+        autoTriggerBiometric = autoTriggerBiometric,
+        biometricTriggerEpoch = biometricTriggerEpoch,
+        onBeforePickKeyFile = viewModel::onLaunchingExternalPicker,
+        onSwitchVault = onSwitchVault,
         onUnlock = { password, keyFile -> viewModel.unlock(record, password, keyFile) }
     )
 }
@@ -103,9 +114,14 @@ fun UnlockContent(
     error: String?,
     onBack: (() -> Unit)?,
     onUnlock: (String, ByteArray?) -> Unit,
-    closeIcon: Boolean = false
+    closeIcon: Boolean = false,
+    autoTriggerBiometric: Boolean = true,
+    biometricTriggerEpoch: Int = 0,
+    onBeforePickKeyFile: (() -> Unit)? = null,
+    onSwitchVault: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
     var password by remember { mutableStateOf("") }
     var showPassword by remember { mutableStateOf(false) }
@@ -114,12 +130,30 @@ fun UnlockContent(
     var keyFileName by remember { mutableStateOf<String?>(null) }
 
     val biometricStore = remember { BiometricCredentialStore(context) }
-    val biometricAvailable = remember { BiometricUnlockHelper.isAvailable(context) }
+    val biometricAvailability = remember { BiometricUnlockHelper.checkAvailability(context) }
+    val biometricAvailable = biometricAvailability == BiometricAvailability.STRONG_AVAILABLE
     var hasBiometricCredential by remember(record.id) {
         mutableStateOf(biometricStore.has(record.id))
     }
-    var biometricError by remember { mutableStateOf<String?>(null) }
+    var biometricError by remember(record.id) {
+        mutableStateOf(
+            if (biometricStore.has(record.id) && !biometricAvailable) {
+                when (biometricAvailability) {
+                    BiometricAvailability.WEAK_ONLY ->
+                        "当前设备仅支持弱生物识别，出于安全考虑需使用主密码解锁"
+                    BiometricAvailability.NOT_ENROLLED ->
+                        "系统尚未录入指纹，请先使用主密码解锁"
+                    else -> null
+                }
+            } else {
+                null
+            }
+        )
+    }
     var biometricAttempt by remember { mutableStateOf(false) }
+    var autoPromptConsumed by remember(record.id, autoTriggerBiometric, biometricTriggerEpoch) {
+        mutableStateOf(false)
+    }
     val hostActivity = context.findFragmentActivity()
 
     LaunchedEffect(error) {
@@ -127,7 +161,7 @@ fun UnlockContent(
             biometricAttempt = false
             biometricStore.remove(record.id)
             hasBiometricCredential = false
-            biometricError = "指纹凭据已失效，请使用主密码"
+            biometricError = "指纹凭据已失效，请使用主密码解锁后重新启用"
         }
     }
 
@@ -135,43 +169,67 @@ fun UnlockContent(
         if (!unlocking && biometricAvailable && hasBiometricCredential && hostActivity != null) {
             biometricAttempt = true
             biometricError = null
-            val cipher = runCatching { biometricStore.prepareDecrypt(record.id) }.getOrNull()
-            if (cipher == null) {
-                biometricAttempt = false
-                biometricStore.remove(record.id)
-                hasBiometricCredential = false
-                biometricError = "指纹凭据不可用，请使用主密码"
-            } else {
-                BiometricUnlockHelper.authenticate(
-                    activity = hostActivity,
-                    cipher = cipher,
-                    title = "指纹解锁",
-                    subtitle = record.name,
-                    onSuccess = { authenticated ->
-                        val credential = runCatching {
-                            biometricStore.decrypt(record.id, authenticated)
-                        }.getOrNull()
-                        if (credential == null) {
+            when (val prep = biometricStore.prepareDecryptResult(record.id)) {
+                BiometricDecryptPrep.KeyInvalidated -> {
+                    biometricAttempt = false
+                    hasBiometricCredential = false
+                    biometricError = "系统指纹已变更，已自动清除失效凭据。请先输入主密码解锁，并在「设置 → 安全」中重新启用指纹。"
+                }
+                BiometricDecryptPrep.Unavailable -> {
+                    biometricAttempt = false
+                    hasBiometricCredential = false
+                    biometricError = "指纹凭据不可用，请使用主密码解锁"
+                }
+                is BiometricDecryptPrep.Ready -> {
+                    BiometricUnlockHelper.authenticate(
+                        activity = hostActivity,
+                        cipher = prep.cipher,
+                        title = "指纹解锁",
+                        subtitle = record.name,
+                        onSuccess = { authenticated ->
+                            val credential = runCatching {
+                                biometricStore.decrypt(record.id, authenticated)
+                            }.getOrNull()
+                            if (credential == null) {
+                                biometricAttempt = false
+                                biometricStore.remove(record.id)
+                                hasBiometricCredential = false
+                                biometricError = "指纹凭据已失效，请使用主密码解锁后重新启用"
+                            } else {
+                                val decryptedPassword = String(credential.password)
+                                val keyFile = credential.keyFileData
+                                credential.clear()
+                                onUnlock(decryptedPassword, keyFile)
+                            }
+                        },
+                        onError = { message ->
                             biometricAttempt = false
-                            biometricStore.remove(record.id)
-                            hasBiometricCredential = false
-                            biometricError = "指纹凭据已失效，请使用主密码"
-                        } else {
-                            val decryptedPassword = String(credential.password)
-                            val keyFile = credential.keyFileData
-                            credential.clear()
-                            onUnlock(decryptedPassword, keyFile)
+                            biometricError = message
+                        },
+                        onCancel = {
+                            biometricAttempt = false
                         }
-                    },
-                    onError = { message ->
-                        biometricAttempt = false
-                        biometricError = message
-                    },
-                    onCancel = {
-                        biometricAttempt = false
-                    }
-                )
+                    )
+                }
             }
+        }
+    }
+
+    // 已启用指纹解锁时，待界面处于前台 RESUMED 后自动弹出指纹扫描（每次进入仅自动弹出一次）。
+    LaunchedEffect(
+        record.id,
+        autoTriggerBiometric,
+        biometricTriggerEpoch,
+        biometricAvailable,
+        hasBiometricCredential
+    ) {
+        if (!autoTriggerBiometric || autoPromptConsumed) return@LaunchedEffect
+        if (!biometricAvailable || !hasBiometricCredential || hostActivity == null) return@LaunchedEffect
+        lifecycleOwner.lifecycle.currentStateFlow.first { it.isAtLeast(Lifecycle.State.RESUMED) }
+        delay(120)
+        if (!autoPromptConsumed && !unlocking && hasBiometricCredential) {
+            autoPromptConsumed = true
+            unlockWithBiometric()
         }
     }
 
@@ -236,21 +294,54 @@ fun UnlockContent(
                         contentDescription = "返回",
                         onClick = onBack
                     )
+                } else {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = Icons.Rounded.Lock,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            text = "本地加密",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                 }
                 Spacer(Modifier.weight(1f))
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(
-                        imageVector = Icons.Rounded.Lock,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(14.dp)
-                    )
-                    Spacer(Modifier.width(4.dp))
-                    Text(
-                        text = "本地加密",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+                if (onSwitchVault != null) {
+                    TextButton(
+                        onClick = onSwitchVault,
+                        enabled = !unlocking
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.SwapHoriz,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            text = "更换密码库",
+                            style = MaterialTheme.typography.labelMedium
+                        )
+                    }
+                } else {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = Icons.Rounded.Lock,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            text = "本地加密",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                 }
             }
 
@@ -359,7 +450,10 @@ fun UnlockContent(
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(14.dp))
                             .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.08f))
-                            .clickable { keyFileLauncher.launch(arrayOf("*/*")) }
+                            .clickable {
+                                onBeforePickKeyFile?.invoke()
+                                keyFileLauncher.launch(arrayOf("*/*"))
+                            }
                             .padding(vertical = 11.dp),
                         horizontalArrangement = Arrangement.Center,
                         verticalAlignment = Alignment.CenterVertically

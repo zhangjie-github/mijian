@@ -29,6 +29,7 @@ import androidx.compose.material.icons.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Launch
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.OpenInNew
@@ -198,6 +199,37 @@ fun EntryDetailScreen(viewModel: AppViewModel, entryId: String) {
                 }
             )
 
+            entry.passkey?.let { pk ->
+                Spacer(Modifier.height(14.dp))
+                MijianCard(contentPadding = 18.dp) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            Icons.Rounded.Key,
+                            null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = "通行密钥 (Passkey)",
+                            style = MaterialTheme.typography.titleSmall,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Text(
+                            text = if (pk.backupEligible) "可跨端同步" else "仅限本机",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.tertiary
+                        )
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    MetaRow(label = "站点标识", value = pk.relyingParty.ifBlank { "未指定" })
+                    Spacer(Modifier.height(6.dp))
+                    MetaRow(label = "关联账号", value = pk.username.ifBlank { entry.username.ifBlank { "未指定" } })
+                    Spacer(Modifier.height(6.dp))
+                    MetaRow(label = "凭据 ID", value = pk.credentialId.take(24) + if (pk.credentialId.length > 24) "…" else "")
+                }
+            }
+
             otp?.let { currentOtp ->
                 val progress = if (currentOtp.periodSeconds > 0) {
                     (currentOtp.secondsRemaining.toFloat() / currentOtp.periodSeconds).coerceIn(0f, 1f)
@@ -218,15 +250,34 @@ fun EntryDetailScreen(viewModel: AppViewModel, entryId: String) {
             }
 
             if (entry.notes.isNotBlank()) {
+                var notesRevealed by remember(entry.id, viewModel.maskNotes) {
+                    mutableStateOf(!viewModel.maskNotes)
+                }
                 Spacer(Modifier.height(14.dp))
                 MijianCard(contentPadding = 18.dp) {
-                    Text(
-                        text = "备注",
-                        style = MaterialTheme.typography.titleSmall
-                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = "备注",
+                            style = MaterialTheme.typography.titleSmall,
+                            modifier = Modifier.weight(1f)
+                        )
+                        IconCircleButton(
+                            icon = if (notesRevealed) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                            contentDescription = if (notesRevealed) "隐藏备注" else "显示备注",
+                            onClick = { notesRevealed = !notesRevealed },
+                            size = 34.dp
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        IconCircleButton(
+                            icon = Icons.Rounded.ContentCopy,
+                            contentDescription = "复制备注",
+                            onClick = { copy(entry.notes, viewModel.maskNotes, "备注") },
+                            size = 34.dp
+                        )
+                    }
                     Spacer(Modifier.height(10.dp))
                     Text(
-                        text = entry.notes,
+                        text = if (notesRevealed) entry.notes else "••••••••••••\n备注已隐藏，点击右上角眼睛图标查看",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )

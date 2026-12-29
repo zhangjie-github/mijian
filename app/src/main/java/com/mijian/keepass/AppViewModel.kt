@@ -10,7 +10,6 @@ import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
 import androidx.lifecycle.viewModelScope
-import com.mijian.keepass.core.io.AtomicFileWriter
 import com.mijian.keepass.core.vault.CustomFieldValidator
 import com.mijian.keepass.core.vault.DatabaseRef
 import com.mijian.keepass.core.vault.EntryDraft
@@ -21,7 +20,7 @@ import com.mijian.keepass.core.vault.GroupItem
 import com.mijian.keepass.core.vault.TotpCode
 import com.mijian.keepass.core.vault.VaultSnapshot
 import com.mijian.keepass.core.vault.VaultState
-import com.mijian.keepass.core.vault.matches
+import com.mijian.keepass.core.vault.searchFuzzy
 import com.mijian.keepass.core.vault.sortedByOrder
 import com.mijian.keepass.core.webdav.SyncDirection
 import com.mijian.keepass.core.webdav.SyncOutcome
@@ -29,24 +28,31 @@ import com.mijian.keepass.core.webdav.WebDavClient
 import com.mijian.keepass.core.webdav.WebDavConfig
 import com.mijian.keepass.core.webdav.WebDavSyncService
 import com.mijian.keepass.platform.android.AndroidVaultSession
+import com.mijian.keepass.platform.android.AppPreferences
+import com.mijian.keepass.platform.android.BiometricCredentialStore
 import com.mijian.keepass.platform.android.DatabaseRecord
 import com.mijian.keepass.platform.android.DatabaseStore
+import com.mijian.keepass.platform.android.NetworkStatus
 import com.mijian.keepass.platform.android.SyncConfigStore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.IOException
 
 sealed interface Screen {
-    data object Home : Screen
-    data class Unlock(val record: DatabaseRecord) : Screen
+    data class Setup(val canCancel: Boolean = false) : Screen
+    data class Unlock(
+        val record: DatabaseRecord,
+        val autoTriggerBiometric: Boolean = true
+    ) : Screen
     data object Vault : Screen
     data class EntryDetail(val entryId: String) : Screen
     data class AddEntry(val groupId: String?) : Screen
     data class EditEntry(val entryId: String) : Screen
     data object Settings : Screen
-    data object WebDavOpen : Screen
+    data class WebDavOpen(val returnCanCancel: Boolean = false) : Screen
 }
 
 data class UiMessage(val text: String, val id: Long = System.nanoTime())
@@ -56,17 +62,32 @@ data class SyncConflictInfo(
     val conflictCopyName: String?
 )
 
+data class PendingVaultImport(
+    val uri: Uri,
+    val displayName: String
+)
+
 class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     private val databaseStore = DatabaseStore(application)
     private val syncStore = SyncConfigStore(application)
+    private val biometricStore = BiometricCredentialStore(application)
+    private val appPrefs = AppPreferences(application)
     private val webDavClient = WebDavClient()
     private val syncService = WebDavSyncService(webDavClient)
 
-    var databases by mutableStateOf<List<DatabaseRecord>>(emptyList())
+    private val initialVault: DatabaseRecord? = databaseStore.currentVault()
+
+    var vault by mutableStateOf(initialVault)
         private set
 
-    var screen by mutableStateOf<Screen>(Screen.Home)
+    var screen by mutableStateOf<Screen>(
+        if (initialVault != null) {
+            Screen.Unlock(initialVault, autoTriggerBiometric = true)
+        } else {
+            Screen.Setup(canCancel = false)
+        }
+    )
         private set
 
     var unlockedRecord by mutableStateOf<DatabaseRecord?>(null)
@@ -92,14 +113,43 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     var importing by mutableStateOf(false)
         private set
 
+    var creatingVault by mutableStateOf(false)
+        private set
+
     var saving by mutableStateOf(false)
         private set
 
     var syncBusy by mutableStateOf(false)
         private set
 
+    var backgroundSyncing by mutableStateOf(false)
+        private set
+
+    var backgroundSyncStatus by mutableStateOf<String?>(null)
+        private set
+
+    var lastSyncTimeMillis by mutableStateOf(initialVault?.let { appPrefs.lastSyncTime(it.id) } ?: 0L)
+        private set
+
     var syncConflict by mutableStateOf<SyncConflictInfo?>(null)
         private set
+
+    var blockScreenshots by mutableStateOf(appPrefs.blockScreenshots)
+        private set
+
+    var maskNotes by mutableStateOf(appPrefs.maskNotes)
+        private set
+
+    var autoBackgroundSync by mutableStateOf(appPrefs.autoBackgroundSync)
+        private set
+
+    var wifiOnlySync by mutableStateOf(appPrefs.wifiOnlySync)
+        private set
+
+    var pendingIncomingImport by mutableStateOf<PendingVaultImport?>(null)
+        private set
+
+    private var pendingBackgroundSync = false
 
     var webDavBusy by mutableStateOf(false)
         private set
@@ -110,11 +160,17 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     var message by mutableStateOf<UiMessage?>(null)
         private set
 
-    /** 每次进入后台加一，用于重置解锁页的输入状态。 */
+    /** 每次锁定或更换密码库时递增，用于清空解锁页输入状态。 */
     var lockEpoch by mutableStateOf(0)
         private set
 
+    /** 每次切回前台到解锁页时递增，用于重新触发指纹自动扫描（不清空密钥文件等状态）。 */
+    var biometricTriggerEpoch by mutableStateOf(0)
+        private set
+
     private var inBackground = false
+    private var stoppedWhileLocked = false
+    private var suppressNextResumeBiometric = false
 
     val entries: List<EntryItem>
         get() = snapshot?.entries.orEmpty()
@@ -128,22 +184,42 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private val processLifecycleObserver = object : DefaultLifecycleObserver {
         override fun onStart(owner: LifecycleOwner) {
             inBackground = false
+            if (stoppedWhileLocked) {
+                stoppedWhileLocked = false
+                if (suppressNextResumeBiometric) {
+                    suppressNextResumeBiometric = false
+                    return
+                }
+                val currentVault = databaseStore.currentVault()
+                vault = currentVault
+                if (screen is Screen.Unlock) {
+                    if (currentVault != null) {
+                        biometricTriggerEpoch++
+                        screen = Screen.Unlock(currentVault, autoTriggerBiometric = true)
+                    } else {
+                        screen = Screen.Setup(canCancel = false)
+                    }
+                }
+            }
         }
 
         override fun onStop(owner: LifecycleOwner) {
             inBackground = true
-            val record = unlockedRecord ?: return
-            lockEpoch++
-            clearLockedUi(goHome = false)
-            screen = Screen.Unlock(record)
+            val record = unlockedRecord
+            if (record != null) {
+                lockEpoch++
+                clearLockedUi()
+                screen = Screen.Unlock(record, autoTriggerBiometric = true)
+                stoppedWhileLocked = false
+            } else if (screen is Screen.Unlock) {
+                stoppedWhileLocked = true
+            }
         }
     }
 
     init {
         observeSharedSession()
         ProcessLifecycleOwner.get().lifecycle.addObserver(processLifecycleObserver)
-        refreshDatabases()
-        openLastDatabase()
     }
 
     override fun onCleared() {
@@ -151,19 +227,20 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         super.onCleared()
     }
 
-    private fun openLastDatabase() {
-        val record = databaseStore.lastOpenedRecord() ?: return
-        if (record.file.exists()) {
-            screen = Screen.Unlock(record)
-        }
-    }
-
-    fun refreshDatabases() {
-        databases = databaseStore.list()
+    fun refreshVault() {
+        vault = databaseStore.currentVault()
     }
 
     fun refreshAfterExternalChange() {
-        refreshDatabases()
+        val current = databaseStore.currentVault()
+        vault = current
+        if (current == null) {
+            clearLockedUi()
+            if (screen !is Screen.Setup && screen !is Screen.WebDavOpen) {
+                screen = Screen.Setup(canCancel = false)
+            }
+            return
+        }
         if (unlockedRecord != null) {
             viewModelScope.launch {
                 runCatching { AndroidVaultSession.snapshot() }.onSuccess { updated ->
@@ -191,37 +268,174 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         sortOrder = order
     }
 
+    fun updateBlockScreenshots(enabled: Boolean) {
+        appPrefs.blockScreenshots = enabled
+        blockScreenshots = enabled
+        showMessage(if (enabled) "已开启防截屏与多任务遮罩" else "已关闭防截屏保护")
+    }
+
+    fun updateMaskNotes(enabled: Boolean) {
+        appPrefs.maskNotes = enabled
+        maskNotes = enabled
+        showMessage(if (enabled) "查看条目时将默认隐藏备注" else "查看条目时将直接显示备注")
+    }
+
+    fun updateAutoBackgroundSync(enabled: Boolean) {
+        appPrefs.autoBackgroundSync = enabled
+        autoBackgroundSync = enabled
+        if (enabled && pendingBackgroundSync) {
+            unlockedRecord?.let { scheduleBackgroundSync(it) }
+        }
+    }
+
+    fun updateWifiOnlySync(enabled: Boolean) {
+        appPrefs.wifiOnlySync = enabled
+        wifiOnlySync = enabled
+        if (!enabled && pendingBackgroundSync) {
+            unlockedRecord?.let { scheduleBackgroundSync(it) }
+        }
+    }
+
+    fun handleIncomingVaultUri(uri: Uri) {
+        val displayName = databaseStore.resolveDisplayName(uri)
+        if (vault == null) {
+            importDatabase(uri)
+        } else {
+            pendingIncomingImport = PendingVaultImport(uri, displayName)
+        }
+    }
+
+    fun confirmIncomingVaultImport() {
+        val pending = pendingIncomingImport ?: return
+        pendingIncomingImport = null
+        importDatabase(pending.uri)
+    }
+
+    fun dismissIncomingVaultImport() {
+        pendingIncomingImport = null
+    }
+
+    fun onLaunchingExternalPicker() {
+        suppressNextResumeBiometric = true
+    }
+
+    fun openVaultSetup(canCancel: Boolean = true) {
+        webDavError = null
+        unlockError = null
+        screen = Screen.Setup(canCancel = canCancel && vault != null)
+    }
+
     fun importDatabase(uri: Uri) {
-        if (importing) return
+        if (importing || creatingVault) return
         importing = true
         viewModelScope.launch {
+            val previousId = vault?.id
             val result = withContext(Dispatchers.IO) {
-                runCatching { databaseStore.import(uri) }
+                runCatching {
+                    val newRecord = databaseStore.replaceWithImported(uri)
+                    AndroidVaultSession.lock()
+                    cleanupOldVaultMetadata(previousId, newRecord.id)
+                    newRecord
+                }
             }
             importing = false
             result.onSuccess { record ->
-                refreshDatabases()
-                screen = Screen.Unlock(record)
+                vault = record
+                clearLockedUi()
+                unlockError = null
+                lockEpoch++
+                screen = Screen.Unlock(record, autoTriggerBiometric = false)
+                showMessage("已设置密码库「${record.name}」")
             }.onFailure {
                 showMessage("导入失败：${it.message ?: "无法读取文件"}")
             }
         }
     }
 
-    fun openDatabase(record: DatabaseRecord) {
-        val activeRef = AndroidVaultSession.activeRef
-        if (unlockedRecord != null && activeRef != null && activeRef.id == record.id) {
-            unlockedRecord = record
-            selectedGroupId = null
-            searchQuery = ""
-            screen = Screen.Vault
-            viewModelScope.launch {
-                runCatching { AndroidVaultSession.snapshot() }.onSuccess { snapshot = it }
+    fun createNewVault(name: String, password: String) {
+        if (creatingVault || importing) return
+        val trimmedName = name.trim()
+        if (trimmedName.isEmpty()) {
+            showMessage("请填写密码库名称")
+            return
+        }
+        if (password.isEmpty()) {
+            showMessage("请设置主密码")
+            return
+        }
+        creatingVault = true
+        viewModelScope.launch {
+            val previousId = vault?.id
+            val result = withContext(Dispatchers.IO) {
+                val createPwd = password.toCharArray()
+                val unlockPwd = password.toCharArray()
+                val temp = File(
+                    databaseStore.databasesDir,
+                    ".create_${System.currentTimeMillis()}.kdbx"
+                )
+                try {
+                    runCatching {
+                        AndroidVaultSession.createDatabase(
+                            targetFile = temp,
+                            databaseName = trimmedName,
+                            password = createPwd
+                        )
+                        AndroidVaultSession.lock()
+                        val record = databaseStore.replaceWithFile(temp, "$trimmedName.kdbx")
+                        cleanupOldVaultMetadata(previousId, record.id)
+                        val loadedSnapshot = AndroidVaultSession.unlock(record, unlockPwd, null)
+                        record to loadedSnapshot
+                    }
+                } finally {
+                    createPwd.fill('\u0000')
+                    unlockPwd.fill('\u0000')
+                    if (temp.exists()) temp.delete()
+                }
             }
-        } else {
-            databaseStore.touch(record)
+            creatingVault = false
+            result.onSuccess { (record, loadedSnapshot) ->
+                vault = record
+                unlockError = null
+                if (inBackground) {
+                    AndroidVaultSession.lock()
+                    clearLockedUi()
+                    lockEpoch++
+                    screen = Screen.Unlock(record, autoTriggerBiometric = false)
+                } else {
+                    unlockedRecord = record
+                    snapshot = loadedSnapshot
+                    selectedGroupId = null
+                    searchQuery = ""
+                    syncConflict = null
+                    screen = Screen.Vault
+                    showMessage("已创建密码库「${record.name}」")
+                }
+            }.onFailure {
+                showMessage("创建失败：${it.message ?: "无法创建密码库"}")
+            }
+        }
+    }
+
+    fun removeVault() {
+        val currentId = vault?.id
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                AndroidVaultSession.lock()
+                val clearedId = databaseStore.clearVault()
+                listOfNotNull(currentId, clearedId).distinct().forEach { id ->
+                    biometricStore.remove(id)
+                    syncStore.remove(id)
+                }
+            }
+            clearLockedUi()
+            vault = null
+            lastSyncTimeMillis = 0L
+            backgroundSyncStatus = null
+            pendingBackgroundSync = false
             unlockError = null
-            screen = Screen.Unlock(record)
+            lockEpoch++
+            screen = Screen.Setup(canCancel = false)
+            showMessage("已移除密码库")
         }
     }
 
@@ -246,10 +460,13 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             }
             val loadedSnapshot = result.getOrThrow()
             databaseStore.touch(record)
+            vault = databaseStore.currentVault() ?: record
+            lastSyncTimeMillis = appPrefs.lastSyncTime(record.id)
             if (inBackground) {
                 AndroidVaultSession.lock()
-                clearLockedUi(goHome = false)
-                screen = Screen.Unlock(record)
+                clearLockedUi()
+                lockEpoch++
+                screen = Screen.Unlock(record, autoTriggerBiometric = true)
             } else {
                 unlockedRecord = record
                 snapshot = loadedSnapshot
@@ -257,24 +474,46 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 searchQuery = ""
                 syncConflict = null
                 screen = Screen.Vault
+                val stale = System.currentTimeMillis() - lastSyncTimeMillis > 60_000L
+                if (autoBackgroundSync && syncStore.hasConfig(record.id) && (pendingBackgroundSync || stale)) {
+                    scheduleBackgroundSync(record)
+                }
             }
-            refreshDatabases()
         }
     }
 
-    fun lock(goHome: Boolean = true) {
-        clearLockedUi(goHome)
+    fun lock() {
+        val target = unlockedRecord ?: vault ?: databaseStore.currentVault()
+        clearLockedUi()
+        unlockError = null
+        lockEpoch++
+        screen = if (target != null && target.file.exists()) {
+            Screen.Unlock(target, autoTriggerBiometric = false)
+        } else {
+            vault = null
+            Screen.Setup(canCancel = false)
+        }
         viewModelScope.launch { AndroidVaultSession.lock() }
-        showMessage("数据库已锁定")
+        showMessage("密码库已锁定")
     }
 
-    private fun clearLockedUi(goHome: Boolean) {
+    private fun clearLockedUi() {
         unlockedRecord = null
         snapshot = null
         selectedGroupId = null
         searchQuery = ""
         syncConflict = null
-        if (goHome) screen = Screen.Home
+    }
+
+    private fun cleanupOldVaultMetadata(previousId: String?, newId: String) {
+        listOfNotNull(previousId, newId).distinct().forEach { id ->
+            biometricStore.remove(id)
+            syncStore.remove(id)
+            appPrefs.clearSyncTime(id)
+        }
+        lastSyncTimeMillis = 0L
+        backgroundSyncStatus = null
+        pendingBackgroundSync = false
     }
 
     private fun observeSharedSession() {
@@ -293,9 +532,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private suspend fun syncSharedUnlock(ref: DatabaseRef) {
         if (inBackground) return
         if (unlockedRecord?.id == ref.id && snapshot != null) return
-        val record = databaseStore.list().firstOrNull { it.id == ref.id } ?: return
+        val record = databaseStore.currentVault()?.takeIf { it.id == ref.id } ?: return
         val loaded = runCatching { AndroidVaultSession.snapshot() }.getOrNull() ?: return
         if (inBackground) return
+        vault = record
         unlockedRecord = record
         snapshot = loaded
         selectedGroupId = null
@@ -303,13 +543,13 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         if (screen is Screen.Unlock) {
             screen = Screen.Vault
         }
-        refreshDatabases()
     }
 
     private fun syncSharedLock() {
         val record = unlockedRecord ?: return
-        clearLockedUi(goHome = false)
-        screen = Screen.Unlock(record)
+        clearLockedUi()
+        lockEpoch++
+        screen = Screen.Unlock(record, autoTriggerBiometric = true)
     }
 
     fun selectGroup(groupId: String?) {
@@ -322,7 +562,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun openAddEntry(groupId: String? = selectedGroupId) {
         if (unlockedRecord == null) {
-            showMessage("请先解锁数据库")
+            showMessage("请先解锁密码库")
             return
         }
         screen = Screen.AddEntry(groupId)
@@ -330,7 +570,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun openEditEntry(entryId: String) {
         if (unlockedRecord == null) {
-            showMessage("请先解锁数据库")
+            showMessage("请先解锁密码库")
             return
         }
         screen = Screen.EditEntry(entryId)
@@ -396,7 +636,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     screen = Screen.Vault
                     showMessage("已保存「${title.trim()}」")
                 }
-                unlockedRecord?.let { databaseStore.touch(it) }
+                unlockedRecord?.let { record ->
+                    databaseStore.touch(record)
+                    scheduleBackgroundSync(record)
+                }
             }.onFailure {
                 showMessage("保存失败：${it.message ?: "无法写入数据库"}")
             }
@@ -454,7 +697,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     screen = Screen.EntryDetail(entryId)
                     showMessage("修改已保存")
                 }
-                unlockedRecord?.let { databaseStore.touch(it) }
+                unlockedRecord?.let { record ->
+                    databaseStore.touch(record)
+                    scheduleBackgroundSync(record)
+                }
             }.onFailure {
                 showMessage("保存失败：${it.message ?: "无法写入数据库"}")
             }
@@ -483,6 +729,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     showMessage("已删除「$titleText」")
                 }
                 databaseStore.touch(record)
+                scheduleBackgroundSync(record)
             }.onFailure {
                 showMessage("删除失败：${it.message ?: "无法写入数据库"}")
             }
@@ -510,7 +757,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     snapshot = updated
                     showMessage("已创建分组「$trimmed」")
                 }
-                unlockedRecord?.let { databaseStore.touch(it) }
+                unlockedRecord?.let { record ->
+                    databaseStore.touch(record)
+                    scheduleBackgroundSync(record)
+                }
             }.onFailure {
                 showMessage("创建分组失败：${it.message ?: "无法写入数据库"}")
             }
@@ -538,7 +788,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     snapshot = updated
                     showMessage("分组已重命名为「$trimmed」")
                 }
-                unlockedRecord?.let { databaseStore.touch(it) }
+                unlockedRecord?.let { record ->
+                    databaseStore.touch(record)
+                    scheduleBackgroundSync(record)
+                }
             }.onFailure {
                 showMessage("重命名失败：${it.message ?: "无法写入数据库"}")
             }
@@ -565,34 +818,55 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     snapshot = updated
                     showMessage("已删除分组「${group.title}」")
                 }
-                unlockedRecord?.let { databaseStore.touch(it) }
+                unlockedRecord?.let { record ->
+                    databaseStore.touch(record)
+                    scheduleBackgroundSync(record)
+                }
             }.onFailure {
                 showMessage("删除分组失败：${it.message ?: "无法写入数据库"}")
             }
         }
     }
 
+    fun canHandleBack(): Boolean = when (val current = screen) {
+        is Screen.Unlock -> false
+        is Screen.Setup -> current.canCancel
+        else -> true
+    }
+
     fun goBack() {
-        screen = when (val current = screen) {
-            is Screen.EntryDetail -> Screen.Vault
-            is Screen.AddEntry -> Screen.Vault
-            is Screen.EditEntry -> Screen.EntryDetail(current.entryId)
-            is Screen.Unlock -> Screen.Home
-            is Screen.Vault -> {
-                lock(goHome = true)
-                Screen.Home
-            }
+        when (val current = screen) {
+            is Screen.EntryDetail -> screen = Screen.Vault
+            is Screen.AddEntry -> screen = Screen.Vault
+            is Screen.EditEntry -> screen = Screen.EntryDetail(current.entryId)
             is Screen.Settings -> {
-                if (unlockedRecord != null) Screen.Vault else Screen.Home
+                screen = if (unlockedRecord != null) {
+                    Screen.Vault
+                } else {
+                    vault?.let { Screen.Unlock(it, autoTriggerBiometric = false) }
+                        ?: Screen.Setup(canCancel = false)
+                }
             }
-            is Screen.WebDavOpen -> Screen.Home
-            is Screen.Home -> Screen.Home
+            is Screen.Vault -> lock()
+            is Screen.WebDavOpen -> screen = Screen.Setup(canCancel = current.returnCanCancel)
+            is Screen.Setup -> {
+                if (current.canCancel) {
+                    screen = if (unlockedRecord != null) {
+                        Screen.Settings
+                    } else {
+                        vault?.let { Screen.Unlock(it, autoTriggerBiometric = false) }
+                            ?: Screen.Setup(canCancel = false)
+                    }
+                }
+            }
+            is Screen.Unlock -> Unit
         }
     }
 
     fun selectTab(index: Int) {
+        if (unlockedRecord == null) return
         screen = when (index) {
-            0 -> if (unlockedRecord != null) Screen.Vault else Screen.Home
+            0 -> Screen.Vault
             else -> Screen.Settings
         }
     }
@@ -600,8 +874,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun visibleEntries(): List<EntryItem> {
         val current = snapshot ?: return emptyList()
         val base = current.entriesInGroup(selectedGroupId)
-        val filtered = if (searchQuery.isBlank()) base else base.filter { it.matches(searchQuery) }
-        return filtered.sortedByOrder(sortOrder)
+        return base.searchFuzzy(searchQuery, fallbackOrder = sortOrder)
     }
 
     private fun friendlyUnlockError(error: Throwable): String {
@@ -624,9 +897,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun hasSyncConfig(databaseId: String): Boolean = syncStore.hasConfig(databaseId)
 
-    fun openWebDavScreen() {
+    fun openWebDavScreen(returnCanCancel: Boolean = false) {
         webDavError = null
-        screen = Screen.WebDavOpen
+        screen = Screen.WebDavOpen(returnCanCancel = returnCanCancel)
     }
 
     fun clearWebDavError() {
@@ -643,54 +916,54 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         if (webDavBusy) return
         webDavBusy = true
         webDavError = null
+        val previousId = vault?.id
         viewModelScope.launch {
             val result = withContext(Dispatchers.IO) {
-                runCatching { downloadWebDavDatabase(config) }
+                runCatching { downloadWebDavDatabase(config, previousId) }
             }
             webDavBusy = false
             result.onSuccess { record ->
-                syncStore.save(record.id, config)
-                refreshDatabases()
-                clearLockedUi(goHome = false)
-                screen = Screen.Unlock(record)
+                vault = record
+                clearLockedUi()
+                unlockError = null
+                lockEpoch++
+                screen = Screen.Unlock(record, autoTriggerBiometric = false)
+                showMessage("已从 WebDAV 设置密码库「${record.name}」")
             }.onFailure {
                 webDavError = "打开失败：${it.message ?: "无法下载数据库"}"
             }
         }
     }
 
-    private suspend fun downloadWebDavDatabase(config: WebDavConfig): DatabaseRecord {
+    private suspend fun downloadWebDavDatabase(
+        config: WebDavConfig,
+        previousId: String?
+    ): DatabaseRecord {
         if (config.remotePath.isBlank()) {
             throw IOException("请选择要打开的数据库文件")
         }
-        val remoteUrl = config.fullUrl
-        val mapped = databaseStore.mappedFile(remoteUrl)
-        val target = mapped ?: databaseStore.uniqueTarget(
-            databaseStore.sanitizeFileName(config.remotePath.substringAfterLast('/'))
+        val fileName = config.remotePath.substringAfterLast('/').ifBlank { "vault.kdbx" }
+        val temp = File(
+            databaseStore.databasesDir,
+            ".webdav_download_${System.currentTimeMillis()}.tmp"
         )
-        val temp = File(databaseStore.databasesDir, ".webdav_download_${System.currentTimeMillis()}.tmp")
-
         try {
             val remoteInfo = webDavClient.downloadWithMetadata(config, temp)
             if (!WebDavSyncService.isKdbxFile(temp)) {
                 throw IOException("云端文件不是有效的 KDBX 数据库")
             }
-            if (AndroidVaultSession.activeRef?.id == target.name) {
-                AndroidVaultSession.lock()
-            }
-            AtomicFileWriter.write(target.toPath()) { output ->
-                temp.inputStream().use { it.copyTo(output) }
-            }
-            target.setLastModified(remoteInfo.lastModified ?: System.currentTimeMillis())
-            databaseStore.setRemoteMapping(remoteUrl, target.name)
-            syncStore.saveBaseline(target.name, WebDavSyncService.createBaseline(target, remoteInfo))
-            val record = DatabaseRecord(
-                id = target.name,
-                name = target.nameWithoutExtension,
-                filePath = target.absolutePath,
-                lastOpened = System.currentTimeMillis()
+            AndroidVaultSession.lock()
+            val record = databaseStore.replaceWithFile(
+                sourceFile = temp,
+                displayFileName = fileName,
+                lastModified = remoteInfo.lastModified
             )
-            databaseStore.touch(record)
+            cleanupOldVaultMetadata(previousId, record.id)
+            syncStore.save(record.id, config)
+            syncStore.saveBaseline(
+                record.id,
+                WebDavSyncService.createBaseline(record.file, remoteInfo)
+            )
             return record
         } finally {
             if (temp.exists()) temp.delete()
@@ -716,14 +989,14 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun sync(direction: SyncDirection) {
         val record = unlockedRecord ?: run {
-            showMessage("请先解锁数据库")
+            showMessage("请先解锁密码库")
             return
         }
         val config = syncStore.load(record.id) ?: run {
             showMessage("请先配置 WebDAV")
             return
         }
-        if (syncBusy) return
+        if (syncBusy || backgroundSyncing) return
         syncBusy = true
         syncConflict = null
         viewModelScope.launch {
@@ -735,10 +1008,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                         localFile = record.file,
                         direction = direction,
                         baseline = baseline,
-                        conflictDirectory = databaseStore.databasesDir,
+                        conflictDirectory = databaseStore.conflictsDir,
                         beforeLocalReplace = {
                             if (AndroidVaultSession.activeRef?.id == record.id) {
-                                kotlinx.coroutines.runBlocking { AndroidVaultSession.lock() }
+                                runBlocking { AndroidVaultSession.lock() }
                             }
                         }
                     )
@@ -749,21 +1022,25 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 when (outcome) {
                     is SyncOutcome.UpToDate -> {
                         syncStore.saveBaseline(record.id, outcome.baseline)
+                        recordSyncCompleted(record.id)
                         showMessage(outcome.message)
                     }
                     is SyncOutcome.Uploaded -> {
                         syncStore.saveBaseline(record.id, outcome.baseline)
+                        recordSyncCompleted(record.id)
                         showMessage(outcome.message)
                     }
                     is SyncOutcome.Downloaded -> {
                         syncStore.saveBaseline(record.id, outcome.baseline)
+                        recordSyncCompleted(record.id)
                         databaseStore.touch(record)
-                        clearLockedUi(goHome = true)
-                        refreshDatabases()
+                        clearLockedUi()
+                        vault = databaseStore.currentVault() ?: record
+                        lockEpoch++
+                        screen = Screen.Unlock(record, autoTriggerBiometric = true)
                         showMessage(outcome.message)
                     }
                     is SyncOutcome.Conflict -> {
-                        refreshDatabases()
                         syncConflict = SyncConflictInfo(
                             message = outcome.message,
                             conflictCopyName = outcome.conflictCopy?.name
@@ -775,5 +1052,98 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 showMessage("同步失败：${it.message ?: "网络错误"}")
             }
         }
+    }
+
+    /**
+     * 本地优先保存后在后台异步执行 WebDAV 同步，不阻塞前台编辑与查看；
+     * 若开启「仅 Wi-Fi 自动同步」且当前为移动网络，则延迟至 Wi-Fi 可用时再同步。
+     */
+    private fun scheduleBackgroundSync(record: DatabaseRecord) {
+        if (!autoBackgroundSync) return
+        val config = syncStore.load(record.id) ?: return
+        if (syncBusy || backgroundSyncing) {
+            pendingBackgroundSync = true
+            return
+        }
+        val appContext = getApplication<Application>()
+        if (wifiOnlySync && !NetworkStatus.isWifiConnected(appContext)) {
+            pendingBackgroundSync = true
+            backgroundSyncStatus = "已本地保存，等待 Wi-Fi 后自动同步"
+            return
+        }
+        if (!NetworkStatus.isOnline(appContext)) {
+            pendingBackgroundSync = true
+            backgroundSyncStatus = "已本地保存，联网后可自动同步"
+            return
+        }
+
+        pendingBackgroundSync = false
+        backgroundSyncing = true
+        backgroundSyncStatus = "正在后台同步云端…"
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val baseline = syncStore.loadBaseline(record.id)
+                    syncService.sync(
+                        config = config,
+                        localFile = record.file,
+                        direction = SyncDirection.AUTO,
+                        baseline = baseline,
+                        conflictDirectory = databaseStore.conflictsDir,
+                        beforeLocalReplace = {
+                            if (AndroidVaultSession.activeRef?.id == record.id) {
+                                runBlocking { AndroidVaultSession.lock() }
+                            }
+                        }
+                    )
+                }
+            }
+            backgroundSyncing = false
+            result.onSuccess { outcome ->
+                when (outcome) {
+                    is SyncOutcome.UpToDate, is SyncOutcome.Uploaded -> {
+                        val baseline = when (outcome) {
+                            is SyncOutcome.UpToDate -> outcome.baseline
+                            is SyncOutcome.Uploaded -> outcome.baseline
+                            else -> return@onSuccess
+                        }
+                        syncStore.saveBaseline(record.id, baseline)
+                        recordSyncCompleted(record.id)
+                    }
+                    is SyncOutcome.Downloaded -> {
+                        syncStore.saveBaseline(record.id, outcome.baseline)
+                        recordSyncCompleted(record.id)
+                        databaseStore.touch(record)
+                        clearLockedUi()
+                        vault = databaseStore.currentVault() ?: record
+                        lockEpoch++
+                        screen = Screen.Unlock(record, autoTriggerBiometric = true)
+                        showMessage("云端存在较新版本，已自动下载更新，请重新解锁")
+                    }
+                    is SyncOutcome.Conflict -> {
+                        syncConflict = SyncConflictInfo(
+                            message = outcome.message,
+                            conflictCopyName = outcome.conflictCopy?.name
+                        )
+                        backgroundSyncStatus = "检测到云端同步冲突，请前往设置处理"
+                        showMessage("云端同步发现冲突，请前往「设置 → 云同步」处理")
+                    }
+                }
+                if (pendingBackgroundSync && unlockedRecord?.id == record.id && syncConflict == null) {
+                    scheduleBackgroundSync(record)
+                }
+            }.onFailure {
+                pendingBackgroundSync = true
+                backgroundSyncStatus = "本地已保存，后台同步暂未成功"
+            }
+        }
+    }
+
+    private fun recordSyncCompleted(databaseId: String) {
+        val now = System.currentTimeMillis()
+        appPrefs.recordSyncTime(databaseId, now)
+        lastSyncTimeMillis = now
+        pendingBackgroundSync = false
+        backgroundSyncStatus = null
     }
 }

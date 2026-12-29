@@ -21,10 +21,13 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.UploadFile
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.key
@@ -36,10 +39,10 @@ import com.mijian.keepass.Screen
 import com.mijian.keepass.ui.screens.AddEntryScreen
 import com.mijian.keepass.ui.screens.EditEntryScreen
 import com.mijian.keepass.ui.screens.EntryDetailScreen
-import com.mijian.keepass.ui.screens.HomeScreen
 import com.mijian.keepass.ui.screens.SettingsScreen
 import com.mijian.keepass.ui.screens.UnlockScreen
 import com.mijian.keepass.ui.screens.VaultScreen
+import com.mijian.keepass.ui.screens.VaultSetupScreen
 import com.mijian.keepass.ui.screens.WebDavOpenScreen
 import kotlinx.coroutines.delay
 
@@ -48,7 +51,7 @@ fun MijianApp(
     viewModel: AppViewModel,
     onOpenAutofillSettings: () -> Unit
 ) {
-    BackHandler(enabled = viewModel.screen != Screen.Home) {
+    BackHandler(enabled = viewModel.canHandleBack()) {
         viewModel.goBack()
     }
 
@@ -62,15 +65,18 @@ fun MijianApp(
             label = "screen"
         ) { screen ->
             when (screen) {
-                is Screen.Home -> HomeScreen(
+                is Screen.Setup -> VaultSetupScreen(
                     viewModel = viewModel,
-                    onOpenAutofillSettings = onOpenAutofillSettings
+                    canCancel = screen.canCancel,
+                    onBack = if (screen.canCancel) viewModel::goBack else null
                 )
-                is Screen.Unlock -> key(viewModel.lockEpoch) {
+                is Screen.Unlock -> key(viewModel.lockEpoch, screen.record.id) {
                     UnlockScreen(
                         viewModel = viewModel,
                         record = screen.record,
-                        onBack = viewModel::goBack
+                        autoTriggerBiometric = screen.autoTriggerBiometric,
+                        biometricTriggerEpoch = viewModel.biometricTriggerEpoch,
+                        onSwitchVault = { viewModel.openVaultSetup(canCancel = true) }
                     )
                 }
                 is Screen.Vault -> VaultScreen(viewModel)
@@ -127,6 +133,41 @@ fun MijianApp(
                     )
                 }
             }
+        }
+
+        val incoming = viewModel.pendingIncomingImport
+        if (incoming != null) {
+            val currentName = viewModel.vault?.name
+            AlertDialog(
+                onDismissRequest = viewModel::dismissIncomingVaultImport,
+                icon = {
+                    Icon(
+                        imageVector = Icons.Rounded.UploadFile,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary
+                    )
+                },
+                title = { Text("导入外部密码库？") },
+                text = {
+                    Text(
+                        if (currentName != null) {
+                            "收到文件「${incoming.displayName}」。导入将替换当前密码库「$currentName」并清除原指纹解锁与同步配置，如尚未同步请先备份。"
+                        } else {
+                            "将「${incoming.displayName}」导入设为本机密码库。"
+                        }
+                    )
+                },
+                confirmButton = {
+                    TextButton(onClick = viewModel::confirmIncomingVaultImport) {
+                        Text(if (currentName != null) "替换并导入" else "导入")
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = viewModel::dismissIncomingVaultImport) {
+                        Text("取消")
+                    }
+                }
+            )
         }
     }
 }

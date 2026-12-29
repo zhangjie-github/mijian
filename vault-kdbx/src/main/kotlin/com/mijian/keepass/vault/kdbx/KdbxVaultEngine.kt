@@ -1,5 +1,6 @@
 package com.mijian.keepass.vault.kdbx
 
+import com.kunzisoft.keepass.database.crypto.kdf.Argon2Kdf
 import com.kunzisoft.keepass.database.crypto.kdf.Limits
 import com.kunzisoft.keepass.database.element.Database
 import com.kunzisoft.keepass.database.element.Entry
@@ -12,6 +13,9 @@ import com.kunzisoft.keepass.database.element.icon.IconImageStandard
 import com.kunzisoft.keepass.database.element.node.NodeIdUUID
 import com.kunzisoft.keepass.database.element.security.ProtectedString
 import com.mijian.keepass.core.io.AtomicFileWriter
+import com.mijian.keepass.core.passkey.PasskeyFields
+import com.mijian.keepass.core.passkey.PasskeyMeta
+import com.mijian.keepass.core.passkey.PasskeyRecord
 import com.mijian.keepass.core.vault.CustomFieldMeta
 import com.mijian.keepass.core.vault.DatabaseRef
 import com.mijian.keepass.core.vault.EntryDraft
@@ -55,6 +59,52 @@ class KdbxVaultEngine(
 
     init {
         cacheDirectory.mkdirs()
+    }
+
+    /**
+     * Creates and saves a brand-new KDBX 4 (Argon2id + AES-256) database at [targetFile].
+     * Always wipes [credential] before returning.
+     */
+    fun createDatabase(
+        targetFile: File,
+        databaseName: String,
+        credential: UnlockCredential
+    ) {
+        val trimmedName = databaseName.trim().ifBlank { "我的密码库" }
+        val database = Database()
+        val masterCredential = MasterCredential(
+            credential.password,
+            credential.keyFileData
+        )
+        val cacheFile = File(
+            cacheDirectory,
+            "kdbx_create_${System.currentTimeMillis()}.cache"
+        )
+        try {
+            database.createData(
+                databaseName = trimmedName,
+                rootName = trimmedName,
+                templateGroupName = null
+            )
+            database.kdfEngine = Argon2Kdf(Argon2Kdf.Type.ARGON2_ID).apply {
+                parameters = defaultParameters
+                randomize()
+            }
+            AtomicFileWriter.write(targetFile.toPath()) { output ->
+                database.saveData(
+                    cacheFile = cacheFile,
+                    databaseOutputStream = { output },
+                    masterCredential = masterCredential,
+                    challengeResponseRetriever = { _, _ -> ByteArray(0) },
+                    limits = buildLimits()
+                )
+            }
+        } finally {
+            if (cacheFile.exists()) cacheFile.delete()
+            runCatching { database.clearAndClose(cacheDirectory) }
+            masterCredential.clear()
+            credential.close()
+        }
     }
 
     override suspend fun unlock(
@@ -381,6 +431,87 @@ class KdbxVaultEngine(
         }
     }
 
+    override fun readPasskey(session: VaultSession, entryId: String): PasskeyRecord? {
+        val entry = session.asKdbx().database.findEntry(entryId) ?: return null
+        val meta = entry.extractPasskeyMeta() ?: return null
+        val pemField = entry.findFieldIgnoreCase(PasskeyFields.PRIVATE_KEY_PEM) ?: return null
+        val pemChars = pemField.protectedValue.charArrayValue
+        if (pemChars.isEmpty()) return null
+        return try {
+            PasskeyRecord(
+                entryId = entry.nodeId.id.toString(),
+                meta = meta,
+                privateKeyPem = pemChars
+            )
+        } finally {
+            pemChars.fill('\u0000')
+        }
+    }
+
+    override fun savePasskey(
+        session: VaultSession,
+        entryId: String?,
+        title: String,
+        url: String,
+        passkey: PasskeyMeta,
+        privateKeyPem: CharArray
+    ): EntryMutation {
+        val database = session.asKdbx().database
+        val pemString = String(privateKeyPem)
+
+        if (entryId != null) {
+            val entry = database.findEntry(entryId)
+                ?: throw IllegalStateException("条目不存在")
+            val oldPasskeyFields = entry.getExtraFields()
+                .filter { it.name.startsWith("KPEX_PASSKEY_", ignoreCase = true) }
+                .map { Field(it) }
+            val oldUrl = entry.url
+            val oldUsername = entry.username
+
+            writePasskeyFields(entry, passkey, pemString)
+            if (entry.url.isBlank() && url.isNotBlank()) {
+                entry.url = url.trim()
+            }
+            if (entry.username.isBlank() && passkey.username.isNotBlank()) {
+                entry.username = passkey.username.trim()
+            }
+            entry.touch(modified = true, touchParents = true)
+
+            return EntryMutation(
+                item = entry.toItem(),
+                rollback = {
+                    entry.getExtraFields()
+                        .filter { it.name.startsWith("KPEX_PASSKEY_", ignoreCase = true) }
+                        .forEach { entry.entryKDBX?.removeField(it.name) }
+                    oldPasskeyFields.forEach { entry.putExtraField(Field(it)) }
+                    entry.url = oldUrl
+                    entry.username = oldUsername
+                    entry.touch(modified = true, touchParents = true)
+                }
+            )
+        }
+
+        val targetGroup = database.rootGroup
+            ?: throw IllegalStateException("数据库根分组不可用")
+        val entry = database.createEntry()
+            ?: throw IllegalStateException("无法创建新条目")
+        entry.title = title.trim().ifBlank { passkey.relyingParty.ifBlank { "通行密钥" } }
+        entry.username = passkey.username.trim()
+        entry.url = url.trim().ifBlank {
+            if (passkey.relyingParty.isNotBlank()) "https://${passkey.relyingParty}" else ""
+        }
+        entry.icon = IconImage(IconImageStandard(IconImageStandard.KEY_ID))
+        writePasskeyFields(entry, passkey, pemString)
+        database.addEntryTo(entry, targetGroup)
+        entry.touch(modified = true, touchParents = true)
+        targetGroup.touch(modified = true, touchParents = true)
+
+        return EntryMutation(entry.toItem()) {
+            database.removeEntryFrom(entry, targetGroup)
+            targetGroup.touch(modified = true, touchParents = true)
+        }
+    }
+
     override suspend fun save(
         session: VaultSession,
         options: SaveOptions,
@@ -482,8 +613,78 @@ class KdbxVaultEngine(
             creationTimeMillis = creationTime.toMilliseconds(),
             lastModificationTimeMillis = lastModificationTime.toMilliseconds(),
             extraFields = editableMeta,
-            autofillHints = hints
+            autofillHints = hints,
+            passkey = extractPasskeyMeta()
         )
+    }
+
+    private fun writePasskeyFields(entry: Entry, passkey: PasskeyMeta, privateKeyPem: String) {
+        entry.putExtraField(
+            Field(PasskeyFields.CREDENTIAL_ID, ProtectedString(true, passkey.credentialId))
+        )
+        entry.putExtraField(
+            Field(PasskeyFields.PRIVATE_KEY_PEM, ProtectedString(true, privateKeyPem))
+        )
+        entry.putExtraField(
+            Field(PasskeyFields.RELYING_PARTY, ProtectedString(false, passkey.relyingParty))
+        )
+        entry.putExtraField(
+            Field(PasskeyFields.USERNAME, ProtectedString(false, passkey.username))
+        )
+        entry.putExtraField(
+            Field(PasskeyFields.USER_HANDLE, ProtectedString(true, passkey.userHandle))
+        )
+        if (passkey.origin.isNotBlank()) {
+            entry.putExtraField(
+                Field(PasskeyFields.ORIGIN, ProtectedString(false, passkey.origin))
+            )
+        }
+        entry.putExtraField(
+            Field(PasskeyFields.FLAG_BE, ProtectedString(false, if (passkey.backupEligible) "1" else "0"))
+        )
+        entry.putExtraField(
+            Field(PasskeyFields.FLAG_BS, ProtectedString(false, if (passkey.backupState) "1" else "0"))
+        )
+    }
+
+    private fun Entry.extractPasskeyMeta(): PasskeyMeta? {
+        val credId = findFieldValue(PasskeyFields.CREDENTIAL_ID)?.takeIf { it.isNotBlank() } ?: return null
+        val hasPrivateKey = findFieldIgnoreCase(PasskeyFields.PRIVATE_KEY_PEM)
+            ?.protectedValue
+            ?.let { it.length() > 0 } == true
+        if (!hasPrivateKey) return null
+
+        val rp = findFieldValue(PasskeyFields.RELYING_PARTY).orEmpty().trim()
+        val user = findFieldValue(PasskeyFields.USERNAME)?.takeIf { it.isNotBlank() } ?: username
+        val handle = findFieldValue(PasskeyFields.USER_HANDLE).orEmpty().trim()
+        val origin = findFieldValue(PasskeyFields.ORIGIN).orEmpty().trim()
+        val be = parsePasskeyFlag(findFieldValue(PasskeyFields.FLAG_BE), defaultValue = true)
+        val bs = parsePasskeyFlag(findFieldValue(PasskeyFields.FLAG_BS), defaultValue = true)
+
+        return PasskeyMeta(
+            credentialId = credId.trim(),
+            relyingParty = rp,
+            username = user,
+            userHandle = handle,
+            origin = origin,
+            backupEligible = be,
+            backupState = bs
+        )
+    }
+
+    private fun Entry.findFieldIgnoreCase(name: String): Field? =
+        getExtraFields().firstOrNull { it.name.equals(name, ignoreCase = true) }
+
+    private fun Entry.findFieldValue(name: String): String? =
+        findFieldIgnoreCase(name)?.protectedValue?.toString()
+
+    private fun parsePasskeyFlag(raw: String?, defaultValue: Boolean): Boolean {
+        val value = raw?.trim()?.lowercase() ?: return defaultValue
+        return when (value) {
+            "1", "true" -> true
+            "0", "false" -> false
+            else -> defaultValue
+        }
     }
 
     private fun Group.toItem(): GroupItem = GroupItem(

@@ -75,6 +75,8 @@ class EntrySortAndValidatorTest {
         )
         assertNotNull(CustomFieldValidator.validate(listOf(FieldDraft("", "value", false))))
         assertNotNull(CustomFieldValidator.validate(listOf(FieldDraft("otp", "secret", true))))
+        assertNotNull(CustomFieldValidator.validate(listOf(FieldDraft("KPEX_PASSKEY_PRIVATE_KEY_PEM", "pem", true))))
+        assertNotNull(CustomFieldValidator.validate(listOf(FieldDraft("KPEX_PASSKEY_CREDENTIAL_ID", "cid", false))))
         assertNotNull(CustomFieldValidator.validate(listOf(FieldDraft("Password", "x", true))))
         assertNotNull(
             CustomFieldValidator.validate(

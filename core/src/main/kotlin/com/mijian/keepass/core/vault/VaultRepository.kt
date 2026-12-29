@@ -1,5 +1,7 @@
 package com.mijian.keepass.core.vault
 
+import com.mijian.keepass.core.passkey.PasskeyMeta
+import com.mijian.keepass.core.passkey.PasskeyRecord
 import kotlinx.coroutines.flow.StateFlow
 
 interface VaultRepository {
@@ -39,6 +41,23 @@ interface VaultRepository {
      * Computes the current OTP code on demand if the entry defines one.
      */
     suspend fun readTotp(entryId: String): TotpCode?
+
+    /**
+     * Reads Passkey material on demand; caller must call [PasskeyRecord.close].
+     */
+    suspend fun readPasskey(entryId: String): PasskeyRecord?
+
+    /**
+     * Saves a Passkey into an existing entry ([entryId] != null) or a newly created entry.
+     * Always wipes [privateKeyPem] before returning.
+     */
+    suspend fun savePasskey(
+        entryId: String?,
+        title: String,
+        url: String,
+        passkey: PasskeyMeta,
+        privateKeyPem: CharArray
+    ): EntryItem
 
     suspend fun save(session: VaultSession, options: SaveOptions = SaveOptions())
 

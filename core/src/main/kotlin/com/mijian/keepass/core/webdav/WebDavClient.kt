@@ -11,11 +11,12 @@ import okhttp3.RequestBody.Companion.asRequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.xmlpull.v1.XmlPullParser
 import org.xmlpull.v1.XmlPullParserFactory
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
 import java.io.InputStream
 import java.net.URI
-import java.net.URLDecoder
+import java.nio.charset.StandardCharsets
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 
@@ -280,16 +281,8 @@ class WebDavClient {
         currentPath: String
     ): RemoteEntry? {
         val hrefValue = href?.takeIf { it.isNotBlank() } ?: return null
-        val hrefPath = runCatching {
-            val rawPath = URI(hrefValue).path ?: hrefValue
-            URLDecoder.decode(rawPath, "UTF-8")
-        }.getOrElse {
-            runCatching { URLDecoder.decode(hrefValue, "UTF-8") }.getOrDefault(hrefValue)
-        }
-
-        val basePath = runCatching {
-            URLDecoder.decode(URI(serverUrl).path.orEmpty(), "UTF-8").trimEnd('/')
-        }.getOrDefault("")
+        val hrefPath = decodeUriPath(hrefValue)
+        val basePath = decodeUriPath(serverUrl).trimEnd('/')
 
         var relative = hrefPath
         if (basePath.isNotEmpty() && relative.startsWith(basePath)) {
@@ -304,8 +297,13 @@ class WebDavClient {
             return null
         }
 
+        val resolvedName = displayName
+            ?.takeIf { it.isNotBlank() }
+            ?.let { percentDecodeUtf8(it) }
+            ?: name
+
         return RemoteEntry(
-            name = displayName?.takeIf { it.isNotBlank() } ?: name,
+            name = resolvedName,
             path = relative,
             isDirectory = isDirectory,
             size = size
@@ -315,21 +313,66 @@ class WebDavClient {
     private fun fileUrl(config: WebDavConfig): HttpUrl {
         val base = config.serverUrl.trim().trimEnd('/').toHttpUrlOrNull()
             ?: throw IOException("WebDAV 地址格式不正确")
-        val path = config.remotePath.trim('/')
-        return if (path.isEmpty()) base else base.newBuilder().addPathSegments(path).build()
+        val segments = config.remotePath.trim('/').split('/').filter { it.isNotEmpty() }
+        if (segments.isEmpty()) return base
+        val builder = base.newBuilder()
+        segments.forEach { builder.addPathSegment(it) }
+        return builder.build()
     }
 
     private fun directoryUrl(serverUrl: String, path: String): HttpUrl {
         val base = serverUrl.trim().trimEnd('/').toHttpUrlOrNull()
             ?: throw IOException("WebDAV 地址格式不正确")
-        val trimmedPath = path.trim('/')
-        val built = if (trimmedPath.isEmpty()) {
-            base
-        } else {
-            base.newBuilder().addPathSegments(trimmedPath).build()
+        val segments = path.trim('/').split('/').filter { it.isNotEmpty() }
+        val builder = base.newBuilder()
+        segments.forEach { builder.addPathSegment(it) }
+        builder.addPathSegment("")
+        return builder.build()
+    }
+
+    internal fun decodeUriPath(raw: String): String {
+        val pathOnly = runCatching {
+            URI(raw).rawPath ?: ""
+        }.getOrElse {
+            val withoutQuery = raw.substringBefore('?').substringBefore('#')
+            val schemeIdx = withoutQuery.indexOf("://")
+            if (schemeIdx >= 0) {
+                val slashAfterHost = withoutQuery.indexOf('/', schemeIdx + 3)
+                if (slashAfterHost >= 0) withoutQuery.substring(slashAfterHost) else ""
+            } else {
+                withoutQuery
+            }
         }
-        val text = built.toString()
-        return (if (text.endsWith("/")) text else "$text/").toHttpUrl()
+        return percentDecodeUtf8(pathOnly)
+    }
+
+    internal fun percentDecodeUtf8(input: String): String {
+        if (!input.contains('%')) return input
+        val bytes = ByteArrayOutputStream(input.length)
+        val result = StringBuilder(input.length)
+        var i = 0
+        while (i < input.length) {
+            val ch = input[i]
+            if (ch == '%' && i + 2 < input.length) {
+                val hi = Character.digit(input[i + 1], 16)
+                val lo = Character.digit(input[i + 2], 16)
+                if (hi >= 0 && lo >= 0) {
+                    bytes.write((hi shl 4) or lo)
+                    i += 3
+                    continue
+                }
+            }
+            if (bytes.size() > 0) {
+                result.append(String(bytes.toByteArray(), StandardCharsets.UTF_8))
+                bytes.reset()
+            }
+            result.append(ch)
+            i++
+        }
+        if (bytes.size() > 0) {
+            result.append(String(bytes.toByteArray(), StandardCharsets.UTF_8))
+        }
+        return result.toString()
     }
 
     private fun authorized(builder: Request.Builder, config: WebDavConfig): Request.Builder {

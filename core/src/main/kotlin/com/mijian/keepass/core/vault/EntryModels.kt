@@ -1,5 +1,7 @@
 package com.mijian.keepass.core.vault
 
+import com.mijian.keepass.core.passkey.PasskeyMeta
+
 object KeepassIcons {
     const val STANDARD_COUNT = 69
     const val DEFAULT_KEY_ID = 0
@@ -59,7 +61,12 @@ data class EntryItem(
      * Unprotected values (e.g. KP2A_URL_* or custom fields) used by autofill
      * matching without exposing protected secrets.
      */
-    val autofillHints: List<String> = emptyList()
+    val autofillHints: List<String> = emptyList(),
+    /**
+     * Snapshot-safe Passkey metadata when the entry contains KeePassXC/KP2A
+     * `KPEX_PASSKEY_*` attributes. Private key material is never kept in snapshots.
+     */
+    val passkey: PasskeyMeta? = null
 )
 
 data class VaultSnapshot(
