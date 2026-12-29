@@ -34,7 +34,7 @@ compose.desktop {
         nativeDistributions {
             targetFormats(TargetFormat.Msi)
             packageName = "MijianKeepass"
-            packageVersion = "1.0.6"
+            packageVersion = "1.0.8"
             description = "KeePass KDBX password manager"
             vendor = "Mijian"
 

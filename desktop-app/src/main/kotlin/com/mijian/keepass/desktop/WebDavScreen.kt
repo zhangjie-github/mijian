@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -38,6 +39,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
@@ -278,37 +280,45 @@ fun WebDavScreen(
                             shape = RoundedCornerShape(MijianDimens.Control),
                             modifier = Modifier.weight(1f)
                         )
-                        OutlinedTextField(
-                            value = password,
-                            onValueChange = { password = it },
-                            label = { Text("密码", fontSize = 13.sp) },
-                            placeholder = {
-                                Text(
-                                    if (provider == WebDavProvider.JIANGUOYUN) "坚果云应用密码" else "WebDAV 密码",
-                                    fontSize = 13.sp
-                                )
-                            },
-                            singleLine = true,
-                            enabled = !loading,
-                            visualTransformation = if (passwordVisible) VisualTransformation.None
-                            else PasswordVisualTransformation(),
-                            trailingIcon = {
-                                IconButton(
-                                    onClick = { passwordVisible = !passwordVisible },
+                        Box(Modifier.weight(1f)) {
+                            EnglishImeField {
+                                OutlinedTextField(
+                                    value = password,
+                                    onValueChange = { password = it },
+                                    label = { Text("密码", fontSize = 13.sp) },
+                                    placeholder = {
+                                        Text(
+                                            if (provider == WebDavProvider.JIANGUOYUN) "坚果云应用密码" else "WebDAV 密码",
+                                            fontSize = 13.sp
+                                        )
+                                    },
+                                    singleLine = true,
                                     enabled = !loading,
-                                    modifier = Modifier.size(30.dp)
-                                ) {
-                                    Icon(
-                                        if (passwordVisible) MijianIcons.VisibilityOff else MijianIcons.Visibility,
-                                        contentDescription = if (passwordVisible) "隐藏密码" else "显示密码",
-                                        tint = MijianColors.TextSecondary,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                }
-                            },
-                            shape = RoundedCornerShape(MijianDimens.Control),
-                            modifier = Modifier.weight(1f)
-                        )
+                                    keyboardOptions = KeyboardOptions(
+                                        keyboardType = KeyboardType.Password,
+                                        autoCorrectEnabled = false
+                                    ),
+                                    visualTransformation = if (passwordVisible) VisualTransformation.None
+                                    else PasswordVisualTransformation(),
+                                    trailingIcon = {
+                                        IconButton(
+                                            onClick = { passwordVisible = !passwordVisible },
+                                            enabled = !loading,
+                                            modifier = Modifier.size(30.dp)
+                                        ) {
+                                            Icon(
+                                                if (passwordVisible) MijianIcons.VisibilityOff else MijianIcons.Visibility,
+                                                contentDescription = if (passwordVisible) "隐藏密码" else "显示密码",
+                                                tint = MijianColors.TextSecondary,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                        }
+                                    },
+                                    shape = RoundedCornerShape(MijianDimens.Control),
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
+                        }
                     }
 
                     Spacer(Modifier.height(10.dp))

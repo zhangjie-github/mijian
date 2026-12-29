@@ -21,6 +21,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -42,7 +43,10 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -68,10 +72,18 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalTextInputService
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.EditCommand
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.ImeOptions
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.PlatformTextInputService
+import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.input.TextInputService
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -102,6 +114,7 @@ import com.mijian.keepass.core.webdav.WebDavConfig
 import com.mijian.keepass.core.webdav.WebDavSyncService
 import com.mijian.keepass.platform.desktop.ClipboardService
 import com.mijian.keepass.platform.desktop.DesktopPaths
+import com.mijian.keepass.platform.desktop.ImeController
 import com.mijian.keepass.platform.desktop.RecentFilesStore
 import com.mijian.keepass.platform.desktop.WebDavSettingsStore
 import com.mijian.keepass.platform.desktop.WebDavSyncStateStore
@@ -250,7 +263,8 @@ fun main(args: Array<String>) = application {
             false
         }
     ) {
-        MijianTheme {
+        CompositionLocalProvider(LocalDesktopWindow provides window) {
+            MijianTheme {
             Surface(
                 color = MijianColors.Background,
                 modifier = Modifier.fillMaxSize().pointerInput(Unit) {
@@ -347,6 +361,62 @@ fun main(args: Array<String>) = application {
                 }
             }
         }
+        }
+    }
+}
+
+internal val LocalDesktopWindow = compositionLocalOf<java.awt.Window?> { null }
+
+/**
+ * Suppresses OS-level CJK IME while the enclosed text field holds active input
+ * focus so users can type English passwords directly without switching input
+ * methods. Automatically restores normal IME on blur or disposal.
+ */
+@Composable
+internal fun EnglishImeField(
+    content: @Composable () -> Unit
+) {
+    val window = LocalDesktopWindow.current
+    val activeHandle = remember { mutableStateOf<AutoCloseable?>(null) }
+
+    val noImeService = remember(window) {
+        TextInputService(
+            object : PlatformTextInputService {
+                override fun startInput(
+                    value: TextFieldValue,
+                    imeOptions: ImeOptions,
+                    onEditCommand: (List<EditCommand>) -> Unit,
+                    onImeActionPerformed: (ImeAction) -> Unit
+                ) {
+                    if (window != null && activeHandle.value == null) {
+                        activeHandle.value = ImeController.acquireDisableIme(window)
+                    } else if (window != null) {
+                        ImeController.enforceIfDisabled(window)
+                    }
+                }
+
+                override fun stopInput() {
+                    activeHandle.value?.close()
+                    activeHandle.value = null
+                }
+
+                override fun showSoftwareKeyboard() = Unit
+                override fun hideSoftwareKeyboard() = Unit
+                override fun updateState(oldValue: TextFieldValue?, newValue: TextFieldValue) = Unit
+            }
+        )
+    }
+
+    DisposableEffect(window) {
+        onDispose {
+            activeHandle.value?.close()
+            activeHandle.value = null
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    CompositionLocalProvider(LocalTextInputService provides noImeService) {
+        content()
     }
 }
 
@@ -552,31 +622,38 @@ private fun UnlockScreen(
                 border = androidx.compose.foundation.BorderStroke(1.dp, MijianColors.Divider)
             ) {
                 Column(Modifier.padding(22.dp)) {
-                    OutlinedTextField(
-                        value = password,
-                        onValueChange = { password = it },
-                        label = { Text("主密码", fontSize = 13.sp) },
-                        singleLine = true,
-                        enabled = !busy,
-                        visualTransformation = if (passwordVisible) VisualTransformation.None
-                        else PasswordVisualTransformation(),
-                        trailingIcon = {
-                            IconButton(
-                                onClick = { passwordVisible = !passwordVisible },
-                                enabled = !busy,
-                                modifier = Modifier.size(30.dp)
-                            ) {
-                                Icon(
-                                    if (passwordVisible) MijianIcons.VisibilityOff else MijianIcons.Visibility,
-                                    contentDescription = if (passwordVisible) "隐藏密码" else "显示密码",
-                                    tint = MijianColors.TextSecondary,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                            }
-                        },
-                        shape = RoundedCornerShape(MijianDimens.Control),
-                        modifier = Modifier.fillMaxWidth().focusRequester(focusRequester)
-                    )
+                    EnglishImeField {
+                        OutlinedTextField(
+                            value = password,
+                            onValueChange = { password = ImeController.filterAsciiPassword(it) },
+                            label = { Text("主密码", fontSize = 13.sp) },
+                            placeholder = { Text("仅支持英文，无需切换输入法", fontSize = 12.sp) },
+                            singleLine = true,
+                            enabled = !busy,
+                            keyboardOptions = KeyboardOptions(
+                                keyboardType = KeyboardType.Password,
+                                autoCorrectEnabled = false
+                            ),
+                            visualTransformation = if (passwordVisible) VisualTransformation.None
+                            else PasswordVisualTransformation(),
+                            trailingIcon = {
+                                IconButton(
+                                    onClick = { passwordVisible = !passwordVisible },
+                                    enabled = !busy,
+                                    modifier = Modifier.size(30.dp)
+                                ) {
+                                    Icon(
+                                        if (passwordVisible) MijianIcons.VisibilityOff else MijianIcons.Visibility,
+                                        contentDescription = if (passwordVisible) "隐藏密码" else "显示密码",
+                                        tint = MijianColors.TextSecondary,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                            },
+                            shape = RoundedCornerShape(MijianDimens.Control),
+                            modifier = Modifier.fillMaxWidth().focusRequester(focusRequester)
+                        )
+                    }
 
                     Spacer(Modifier.height(10.dp))
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -2599,35 +2676,43 @@ private fun EntryFormScreen(
                             modifier = Modifier.fillMaxWidth()
                         )
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            OutlinedTextField(
-                                value = password,
-                                onValueChange = { password = it },
-                                label = {
-                                    Text(
-                                        if (loadingPassword) "密码（读取中…）" else "密码",
-                                        fontSize = 13.sp
+                            Box(Modifier.weight(1f)) {
+                                EnglishImeField {
+                                    OutlinedTextField(
+                                        value = password,
+                                        onValueChange = { password = it },
+                                        label = {
+                                            Text(
+                                                if (loadingPassword) "密码（读取中…）" else "密码",
+                                                fontSize = 13.sp
+                                            )
+                                        },
+                                        singleLine = true,
+                                        enabled = !saving && !loadingPassword,
+                                        keyboardOptions = KeyboardOptions(
+                                            keyboardType = KeyboardType.Password,
+                                            autoCorrectEnabled = false
+                                        ),
+                                        visualTransformation = if (showPassword) VisualTransformation.None
+                                        else PasswordVisualTransformation(),
+                                        trailingIcon = {
+                                            IconButton(
+                                                onClick = { showPassword = !showPassword },
+                                                enabled = !saving && !loadingPassword
+                                            ) {
+                                                Icon(
+                                                    if (showPassword) MijianIcons.VisibilityOff else MijianIcons.Visibility,
+                                                    contentDescription = "显示密码",
+                                                    tint = MijianColors.TextSecondary,
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                            }
+                                        },
+                                        shape = RoundedCornerShape(MijianDimens.Control),
+                                        modifier = Modifier.fillMaxWidth()
                                     )
-                                },
-                                singleLine = true,
-                                enabled = !saving && !loadingPassword,
-                                visualTransformation = if (showPassword) VisualTransformation.None
-                                else PasswordVisualTransformation(),
-                                trailingIcon = {
-                                    IconButton(
-                                        onClick = { showPassword = !showPassword },
-                                        enabled = !saving && !loadingPassword
-                                    ) {
-                                        Icon(
-                                            if (showPassword) MijianIcons.VisibilityOff else MijianIcons.Visibility,
-                                            contentDescription = "显示密码",
-                                            tint = MijianColors.TextSecondary,
-                                            modifier = Modifier.size(16.dp)
-                                        )
-                                    }
-                                },
-                                shape = RoundedCornerShape(MijianDimens.Control),
-                                modifier = Modifier.weight(1f)
-                            )
+                                }
+                            }
                             Spacer(Modifier.width(8.dp))
                             TextButton(
                                 onClick = { showGenerator = true },
