@@ -35,6 +35,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.unit.dp
 import com.mijian.keepass.AppViewModel
+import com.mijian.keepass.Screen
 import com.mijian.keepass.ui.components.CustomFieldDraft
 import com.mijian.keepass.ui.components.EntryForm
 import com.mijian.keepass.ui.components.GradientButton
@@ -50,7 +51,11 @@ fun EditEntryScreen(viewModel: AppViewModel, entryId: String) {
     val snapshot = viewModel.snapshot
     val entry = snapshot?.entryById(entryId)
     if (entry == null) {
-        LaunchedEffect(entryId) { viewModel.goBack() }
+        LaunchedEffect(entryId) {
+            if (viewModel.screen == Screen.EditEntry(entryId)) {
+                viewModel.goBack()
+            }
+        }
         return
     }
 

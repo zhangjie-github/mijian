@@ -476,7 +476,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 screen = Screen.Vault
                 val stale = System.currentTimeMillis() - lastSyncTimeMillis > 60_000L
                 if (autoBackgroundSync && syncStore.hasConfig(record.id) && (pendingBackgroundSync || stale)) {
-                    scheduleBackgroundSync(record)
+                    scheduleBackgroundSync(record, SyncDirection.AUTO)
                 }
             }
         }
@@ -1056,9 +1056,13 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     /**
      * 本地优先保存后在后台异步执行 WebDAV 同步，不阻塞前台编辑与查看；
-     * 若开启「仅 Wi-Fi 自动同步」且当前为移动网络，则延迟至 Wi-Fi 可用时再同步。
+     * 默认使用带冲突保护的 [SyncDirection.UPLOAD]（不会覆盖远端，也不会在刚修改后误下载锁定），
+     * 解锁后的低频同步检查则显式传入 [SyncDirection.AUTO]。
      */
-    private fun scheduleBackgroundSync(record: DatabaseRecord) {
+    private fun scheduleBackgroundSync(
+        record: DatabaseRecord,
+        direction: SyncDirection = SyncDirection.UPLOAD
+    ) {
         if (!autoBackgroundSync) return
         val config = syncStore.load(record.id) ?: return
         if (syncBusy || backgroundSyncing) {
@@ -1087,7 +1091,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     syncService.sync(
                         config = config,
                         localFile = record.file,
-                        direction = SyncDirection.AUTO,
+                        direction = direction,
                         baseline = baseline,
                         conflictDirectory = databaseStore.conflictsDir,
                         beforeLocalReplace = {

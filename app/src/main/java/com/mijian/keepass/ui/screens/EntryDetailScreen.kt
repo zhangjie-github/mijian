@@ -62,6 +62,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.mijian.keepass.AppViewModel
+import com.mijian.keepass.Screen
 import com.mijian.keepass.core.vault.EntryItem
 import com.mijian.keepass.core.vault.FieldDraft
 import com.mijian.keepass.core.vault.TotpCode
@@ -78,11 +79,20 @@ import kotlinx.coroutines.launch
 @Composable
 fun EntryDetailScreen(viewModel: AppViewModel, entryId: String) {
     val snapshot = viewModel.snapshot
-    val entry = snapshot?.entryById(entryId)
-    if (entry == null) {
-        LaunchedEffect(entryId) { viewModel.goBack() }
-        return
+    val liveEntry = snapshot?.entryById(entryId)
+    var cachedEntry by remember(entryId) { mutableStateOf(liveEntry) }
+    if (liveEntry != null) {
+        cachedEntry = liveEntry
     }
+    val entry = liveEntry ?: cachedEntry
+    if (liveEntry == null) {
+        LaunchedEffect(entryId) {
+            if (viewModel.screen == Screen.EntryDetail(entryId)) {
+                viewModel.goBack()
+            }
+        }
+    }
+    if (entry == null || snapshot == null) return
 
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
